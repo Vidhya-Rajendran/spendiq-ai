@@ -6,11 +6,12 @@ import {
   type ResolvedTheme,
   type Theme,
 } from '@/app/theme-context'
+import { readStorage, writeStorage } from '@/lib/storage'
 
 const DARK_QUERY = '(prefers-color-scheme: dark)'
 
 function readStoredTheme(): Theme {
-  const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
+  const stored = readStorage(THEME_STORAGE_KEY)
   return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system'
 }
 
@@ -44,7 +45,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       theme,
       resolvedTheme,
       setTheme: (next: Theme) => {
-        window.localStorage.setItem(THEME_STORAGE_KEY, next)
+        writeStorage(THEME_STORAGE_KEY, next)
         setThemeState(next)
       },
     }),

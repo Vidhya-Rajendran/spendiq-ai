@@ -15,6 +15,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/ui/sheet'
+import { readStorage, writeStorage } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 
 const COLLAPSED_KEY = 'spendiq-sidebar-collapsed'
@@ -46,12 +47,12 @@ function SidebarBody({
 export function AppLayout() {
   const { pathname } = useLocation()
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === 'true')
+  const [collapsed, setCollapsed] = useState(() => readStorage(COLLAPSED_KEY) === 'true')
   const current = findNavItem(pathname)
 
   const toggleCollapsed = () => {
     setCollapsed((value) => {
-      localStorage.setItem(COLLAPSED_KEY, String(!value))
+      writeStorage(COLLAPSED_KEY, String(!value))
       return !value
     })
   }
