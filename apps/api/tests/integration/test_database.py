@@ -26,7 +26,7 @@ def test_readiness_reports_database_ok(client: TestClient, settings: Settings) -
 
 def test_migrations_upgrade_and_downgrade(settings: Settings) -> None:
     config = Config(str(API_DIR / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", settings.database_url)
+    config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
     config.attributes["configure_logger"] = False
 
     command.upgrade(config, "head")
