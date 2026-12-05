@@ -12,8 +12,8 @@
 | Topic | Convention |
 |---|---|
 | Format | JSON (`application/json`); uploads use `multipart/form-data` |
-| Auth | `Authorization: Bearer <access_token>` on all endpoints except register, login, refresh, logout (cookie-based) and health |
-| Money | Decimal **strings** with a currency: `{"amount": "1250.50", "currency": "AED"}`; percentages and rates are also strings |
+| Auth | `Authorization: Bearer <access_token>` on all endpoints except register, login, refresh, logout and health. Refresh and logout use the refresh cookie and require `X-Requested-With: spendiq` and a matching `Origin` (CSRF protection) |
+| Money | Decimal **strings** with a currency: `{"amount": "1250.50", "currency": "AED"}`; at most the currency's minor units (2 decimals) on input, otherwise `422`. Rates (up to 10 decimals) and percentages (2 decimals) are also strings |
 | Reporting currency | Aggregates are in the user's reporting currency (default AED) and always include `currency` |
 | Transfers | Excluded from all income, expense, budget, analytics and scenario figures |
 | Dates | `occurred_on`: `YYYY-MM-DD`; timestamps: ISO 8601 UTC (`2026-12-05T08:00:00Z`); months: `YYYY-MM` |
@@ -113,8 +113,8 @@ There is no endpoint for writing global rates: rates are loaded only by `Exchang
 | GET | `/transactions` | List with filters: `from`, `to`, `account_id`, `category_id`, `type`, `min_amount`, `max_amount`, `q`, `source` | MVP |
 | POST | `/transactions` | Create income/expense | MVP |
 | GET | `/transactions/{id}` | Get (includes attached receipt, audit summary) | MVP |
-| PATCH | `/transactions/{id}` | Update (requires `version`) | MVP |
-| DELETE | `/transactions/{id}` | Soft delete | MVP |
+| PATCH | `/transactions/{id}` | Update (requires `version`); transfer legs → `409`, use `/transfers` | MVP |
+| DELETE | `/transactions/{id}` | Soft delete; transfer legs → `409`, use `/transfers` | MVP |
 | POST | `/transfers` | Create both legs of a transfer | MVP |
 | PATCH / DELETE | `/transfers/{transfer_group_id}` | Update/delete both legs atomically | MVP |
 
@@ -238,7 +238,7 @@ The same request for an INR account stores the rate used (illustrative example v
  "fee": {"amount": "22.00", "category_id": "…bank fees…"}}
 ```
 
-Response returns both legs, the shared `transfer_group_id`, and the effective rate (`to_amount / from_amount`). An optional fee is recorded as a separate expense on the source account.
+Response returns both legs, the shared `transfer_group_id`, and the effective rate (`to_amount / from_amount`). An optional fee is recorded as a separate expense on the source account. Both legs and the fee are written in one DB transaction; if any part fails, nothing is saved.
 
 ### GET `/budgets?month=2026-12`
 

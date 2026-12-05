@@ -26,7 +26,7 @@ The roadmap is incremental: every phase ends with a working, tested system. Each
 | 2 | Accounts, categories, transactions, transfers, multi-currency, FX service | **MVP — Day 1–2** |
 | 3 | Budgets, dashboard, synthetic demo data | **MVP — Day 2** |
 | 4 | Basic what-if scenario simulator | **MVP — Day 2** |
-| 5 | AI receipt scanning | **MVP stretch** (first item to slip to P1) |
+| 5 | AI receipt scanning | **MVP stretch** (deferred to P1 if necessary) |
 | 6 | Generic CSV statement import, duplicate detection, reconciliation | P1 |
 | 7 | Bank-specific adapters (Emirates NBD, ADCB, HDFC, SBI) | P1 |
 | 8 | Predictive cash flow (daily) + advanced scenarios | P1 |
@@ -61,7 +61,9 @@ The roadmap is incremental: every phase ends with a working, tested system. Each
 - [ ] A user can register (reporting currency defaults to **AED**), log in, refresh the session and log out.
 - [ ] Passwords stored as Argon2id hashes; passwords and tokens never appear in logs.
 - [ ] Access tokens expire after 15 minutes; refresh tokens after 14 days; expired tokens return `401`.
-- [ ] Refresh token is an `HttpOnly; Secure; SameSite=Strict` cookie, rotated on each refresh; reusing a rotated token revokes the token family.
+- [ ] Refresh token is a host-only `HttpOnly; Secure; SameSite=Strict` cookie, rotated on each refresh; reusing a rotated token revokes the token family.
+- [ ] `/auth/refresh` and `/auth/logout` return `403` without the `X-Requested-With` header or with a foreign `Origin` (integration tests).
+- [ ] The Compose stack serves the SPA and `/api` from one origin, the same topology as deployment.
 - [ ] Invalid credentials return a generic `401`; repeated failures are rate-limited (`429`).
 - [ ] Owned resources are only reachable through the access scope (code review checklist + test helper that asserts `404` for other users).
 
@@ -77,6 +79,8 @@ The roadmap is incremental: every phase ends with a working, tested system. Each
 - [ ] Illustrative rates are flagged `is_illustrative: true` in API responses and shown with a badge in the UI.
 - [ ] Rate lookup uses the latest rate on or before the transaction date; cross rates via USD are deterministic (unit tests).
 - [ ] A transfer from an AED account to an INR account creates two linked legs atomically; editing/deleting affects both; **transfers do not change income, expense or budget totals** (tests).
+- [ ] Atomicity tests: a failure while writing the second leg or the fee leaves no rows; editing or deleting a single leg via `/transactions` returns `409`; the database rejects a transfer group with a missing or extra leg.
+- [ ] Amounts with more than 2 decimals are rejected (`422`); `base_amount` is rounded exactly once, half-even (unit tests with tie cases such as 0.125 → 0.12 and 0.135 → 0.14).
 - [ ] Account balances (native and AED) equal opening balance plus transactions.
 - [ ] `finance/money.py` and `finance/fx.py` unit tests cover half-even rounding, zero-decimal inputs, cross rates and inverse rates; no floats anywhere in the money path.
 - [ ] Editing with a stale `version` returns `409`.
@@ -183,13 +187,15 @@ The roadmap is incremental: every phase ends with a working, tested system. Each
 
 ## Phase 11 — Households (future)
 
-Shared households and budgets via the additive design in [ARCHITECTURE.md §4.4](ARCHITECTURE.md#44-household-ready-ownership-not-implemented-in-mvp). Scoped when the release is planned.
+Shared household expenses and budgets with membership, invitations and role-based permissions. Requires the schema migrations in [DATABASE_DESIGN.md §7](DATABASE_DESIGN.md#7-future-households-not-in-mvp) and the authorisation changes in [ARCHITECTURE.md §4.4](ARCHITECTURE.md#44-household-ready-ownership-not-implemented-in-mvp). Scoped when the release is planned.
 
 ---
 
 ## Two-day MVP
 
 ### Scope
+
+**Priority order**: authentication → accounts → transactions (incl. transfers and FX) → dashboard → budgets → what-if simulator. AI receipt scanning is a stretch goal, is not required for MVP acceptance, and moves to P1 if time is short.
 
 | Included | Excluded (later) |
 |---|---|
@@ -211,7 +217,7 @@ Shared households and budgets via the additive design in [ARCHITECTURE.md §4.4]
 | 1 | Morning | Phase 0: scaffolding, Compose, CI green, UI shell |
 | 1 | Afternoon | Phase 1 auth end-to-end; Phase 2 backend (`finance` money/FX, models, migrations, CRUD + tests) |
 | 2 | Morning | Phase 2 UI; Phase 3 budgets, analytics, dashboard, demo data |
-| 2 | Afternoon | Phase 4 scenario simulator; Playwright happy path; Phase 5 receipts only if time remains |
+| 2 | Afternoon | Phase 4 scenario simulator; Playwright happy path; Phase 5 receipts only if time remains (otherwise P1) |
 
 ### MVP acceptance (demo script, synthetic data)
 
@@ -230,7 +236,7 @@ Shared households and budgets via the additive design in [ARCHITECTURE.md §4.4]
 
 | Risk | Mitigation |
 |---|---|
-| Scope (simulator added to MVP) | Simulator is stateless and monthly; receipt scanning is the first item to move to P1 |
+| Scope (simulator added to MVP) | Simulator is stateless and monthly; receipt scanning is deferred to P1 if needed |
 | Multi-currency edge cases | Three currencies, illustrative seeded rates, `finance` tests written first |
 | UI polish consuming time | shadcn/ui defaults + design tokens; polish within the Definition of Done, not beyond |
 | OpenAI API key availability | Only Phase 5 needs it; fake client everywhere else |

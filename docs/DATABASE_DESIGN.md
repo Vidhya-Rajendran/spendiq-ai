@@ -71,7 +71,7 @@ Phase column: **MVP**, **P1**, **P2** (see [roadmap](IMPLEMENTATION_ROADMAP.md))
 | email | citext | `UNIQUE` |
 | password_hash | text | Argon2id |
 | full_name | varchar(120) | |
-| base_currency | char(3) | Reporting currency; FK `currencies`, default `AED`; immutable once the user has transactions (MVP) |
+| base_currency | char(3) | Reporting currency; FK `currencies`, default `AED`; immutable once the user has transactions (MVP). Original amounts and rates on transactions allow other reporting currencies later |
 | timezone | varchar(64) | default `Asia/Dubai` |
 | is_active | boolean | default true |
 | created_at / updated_at | timestamptz | |
@@ -163,8 +163,8 @@ No account numbers or IBANs are stored.
 | fx_rate_id | uuid FK null | `fx_rates` row used for a direct or inverse pair; `NULL` for same-currency, manual or cross rates |
 | fx_rate_date | date null | date of the rate used (may be earlier than `occurred_on`) |
 | fx_rate_detail | jsonb null | for cross rates: the component rate IDs and values, so the derivation is reproducible |
-| base_amount | NUMERIC(19,4) | `round(amount * fx_rate, 2)` half-even |
-| base_currency | char(3) FK | user's base currency at write time |
+| base_amount | NUMERIC(19,4) | derived: `amount × fx_rate` quantised to the reporting currency's minor units (2 decimals), `ROUND_HALF_EVEN`, one rounding step |
+| base_currency | char(3) FK | user's reporting currency at write time |
 | occurred_on | date | |
 | description | varchar(500) | |
 | merchant | varchar(200) null | |
@@ -180,13 +180,17 @@ Constraints and indexes:
 
 - `ck_transfer_consistency`: `(type = 'transfer') = (transfer_group_id IS NOT NULL AND transfer_direction IS NOT NULL)`.
 - `ck_fx_source`: `fx_rate_source = 'rate_table'` ⇔ `fx_rate_date IS NOT NULL`; `fx_rate_source = 'same_currency'` ⇒ `fx_rate = 1`.
+- `ck_transfer_no_category`: `type = 'transfer'` ⇒ `category_id IS NULL`.
+- `uq_transfer_leg`: `UNIQUE (transfer_group_id, transfer_direction)`, so there is at most one `out` and one `in` leg per group.
+- `trg_transfer_pair`: a `DEFERRABLE INITIALLY DEFERRED` constraint trigger. At commit, each touched `transfer_group_id` must have exactly one `out` and one `in` leg, with the same `user_id`, different `account_id`s, the same `occurred_on` and the same soft-delete state.
+- `fx_rate_id` references `fx_rates` with `ON DELETE RESTRICT`.
 - `ix_transactions_user_date (user_id, occurred_on DESC) WHERE deleted_at IS NULL` — main list/dashboard query.
 - `ix_transactions_account_date (account_id, occurred_on)`.
 - `ix_transactions_user_category_date (user_id, category_id, occurred_on)` — budgets/analytics.
 - `ix_transactions_fingerprint (user_id, fingerprint)` — not unique: genuine identical transactions exist (two coffees, same day).
 - P1: `GIN (description gin_trgm_ops)` for fuzzy search and duplicate scoring.
 
-**Transfers** are two rows sharing `transfer_group_id`: an `out` leg in the source account currency and an `in` leg in the destination account currency. The effective rate is `in.amount / out.amount`. Both legs are created, updated and deleted in one DB transaction. **Transfers are excluded from every income, expense, budget, scenario and forecast calculation** (queries filter `type <> 'transfer'`; covered by tests).
+**Transfers** are two rows sharing `transfer_group_id`: an `out` leg in the source account currency and an `in` leg in the destination account currency. The effective rate is `in.amount / out.amount`. Both legs (and an optional fee expense) are created, updated and deleted together in one DB transaction, only through the transfers service; the constraints above make a half-written transfer impossible even if application code has a bug. **Transfers are excluded from every income, expense, budget, scenario and forecast calculation** (queries filter `type <> 'transfer'`; covered by tests).
 
 ### 3.8 `budgets` — MVP
 
@@ -287,7 +291,7 @@ The MVP simulator is **stateless** (no table). Saved scenarios in P1: `id`, `use
 | Column | Type | Notes |
 |---|---|---|
 | id | uuid PK | |
-| user_id | uuid FK | |
+| user_id | uuid FK | acting user (in the MVP also the owner) |
 | action | varchar(64) | e.g. `transaction.updated`, `import.committed`, `auth.login_failed` |
 | entity_type / entity_id | varchar(64) / uuid | |
 | changes | jsonb | before/after for financial fields |
@@ -311,8 +315,9 @@ Append-only: the application role has `INSERT`/`SELECT` but not `UPDATE`/`DELETE
 4. Multi-row operations (transfers, import commit, receipt confirm, merge duplicates) run in a single DB transaction.
 5. Updates use `WHERE id = :id AND version = :version`; a mismatch returns HTTP 409.
 6. Financial changes write an `audit_events` row in the same DB transaction.
-7. Conversions read only stored `fx_rates` rows (or a user-entered manual rate) and store the rate used; adding new rates never changes existing transactions.
-8. All calculations on stored values (balances, budget status, analytics, scenarios) are pure functions in `app/finance`, so the same data always yields the same figures.
+7. Conversions read only stored `fx_rates` rows (or a user-entered manual rate) and store the rate used; adding new rates never changes existing transactions. Original `amount`/`currency` are never overwritten by conversion; `base_amount` is derived.
+8. Precision and rounding follow [ARCHITECTURE.md §4.1](ARCHITECTURE.md#41-money-and-currency): amounts entered with at most the currency's minor units, rates up to 10 decimals, one `ROUND_HALF_EVEN` step per conversion.
+9. All calculations on stored values (balances, budget status, analytics, scenarios) are pure functions in `app/finance`, so the same data always yields the same figures.
 
 ## 6. Retention and deletion
 
@@ -322,11 +327,15 @@ Append-only: the application role has `INSERT`/`SELECT` but not `UPDATE`/`DELETE
 
 ## 7. Future: households (not in MVP)
 
-Designed so households can be added **without migrating existing data**:
+Households need real schema migrations; existing personal rows stay valid (`household_id IS NULL`) and are not rewritten. Anticipated Alembic migrations, written expand-then-contract and each reversible:
 
-- New tables `households (id, name, created_by)` and `household_members (household_id, user_id, role)`.
-- Nullable `household_id` on shareable tables (`accounts`, `categories`, `budgets`); `NULL` = personal, as today.
-- `transactions.user_id` keeps meaning "created by"; visibility of transactions in a shared account follows the account.
-- The access scope's filter becomes `user_id = :me OR household_id IN (:my_households)`; services are unchanged.
+1. **Create** `households (id, name, reporting_currency, created_by, created_at)`, `household_members (household_id, user_id, role, joined_at, PRIMARY KEY (household_id, user_id))` with `role CHECK IN ('owner','admin','member','viewer')`, and `household_invitations (id, household_id, email, role, token_hash, expires_at, accepted_at)`.
+2. **Add nullable `household_id`** (FK, indexed) to `accounts`, `categories`, `budgets`, and later `scenarios`; `NULL` = personal.
+3. **Add `transactions.created_by_user_id`**, backfilled from `user_id`, then set `NOT NULL`. Visibility of transactions follows their account.
+4. **Replace per-user unique keys** with per-owner partial unique indexes, e.g. accounts `UNIQUE (user_id, name) WHERE household_id IS NULL` plus `UNIQUE (household_id, name) WHERE household_id IS NOT NULL`; the same for categories and budgets.
+5. **Add `household_id` to `audit_events`** (`user_id` stays the actor).
+6. Optional: denormalised `transactions.household_id` for indexed household queries, kept in sync with the account.
+
+Application changes in the same release: the access scope becomes a role-based permission check per action, household endpoints and UI are added, and rules are defined for shared data when a member leaves or deletes their account. Household totals re-convert original amounts with historical rates into the household reporting currency.
 
 No household tables or columns are created until that release.

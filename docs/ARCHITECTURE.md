@@ -129,11 +129,25 @@ A `StorageBackend` interface with `LocalStorage` (Docker volume) for development
 ### 4.1 Money and currency
 
 - Supported currencies: **AED, INR, USD**. **AED is the default reporting (base) currency**, chosen at registration.
-- MVP simplification: the reporting currency cannot be changed once the user has transactions (changing it requires re-deriving reports; deferred).
+- MVP simplification: the reporting currency cannot be changed once the user has transactions.
+- **Original data is always preserved** so other reporting currencies can be supported later: every transaction keeps its original `amount` and `currency` and the exact rate used (`fx_rate`, `fx_rate_id`, `fx_rate_date`, `fx_rate_source`, `fx_rate_detail`). `base_amount` is a derived value for the current reporting currency, never the source of truth. `fx_rates` rows are append-only and cannot be deleted while referenced. A later release can therefore report in another currency by re-converting original amounts with historical rates, without rewriting or losing data.
 - Python `Decimal` end-to-end; JSON carries amounts as strings (`"1250.50"`); DB uses `NUMERIC(19,4)` for amounts and `NUMERIC(20,10)` for rates.
-- Rounding: `ROUND_HALF_EVEN` to the currency's minor units (2 for AED/INR/USD), only in `finance/money.py`.
+- Rounding happens only through helpers in `finance/money.py`, using `ROUND_HALF_EVEN`. Precision and rounding rules:
+
+| Quantity | Storage | Rule |
+|---|---|---|
+| Entered amounts | `NUMERIC(19,4)` | Accepted with at most the currency's minor units (2 decimals for AED/INR/USD); more decimals → `422`. The 4-decimal storage leaves room for 3-decimal currencies (e.g. KWD, BHD, OMR) without a migration. Max 15 integer digits. |
+| Exchange rates | `NUMERIC(20,10)` | Up to 10 decimals. Derived inverse and cross rates are quantised to 10 decimals before use, and the quantised value is the one stored. |
+| Converted amount | `NUMERIC(19,4)` | `base_amount = quantise(amount × fx_rate)` to the reporting currency's minor units: exactly **one** rounding step per conversion. |
+| Totals, balances, budget spent | computed | Sums of stored, already-rounded amounts; no further rounding, so totals equal the sum of displayed rows. |
+| Percentages (savings rate, budget used) | computed | Quantised to 2 decimals for output; budget status thresholds compare the unrounded value. |
+| Scenario projections | computed | Percentage adjustments apply to the baseline; each monthly value is quantised to 2 decimals before accumulation. |
+| Transfer effective rate | computed | `in.amount / out.amount`, quantised to 10 decimals; informational only. |
+
+- `app/finance` runs in an explicit `decimal` context (precision 28, `ROUND_HALF_EVEN`, traps for `InvalidOperation`, `DivisionByZero` and `Overflow`). Constructing money from `float` is rejected. Display formatting never changes stored values.
 - Amounts are always positive; direction comes from `type` (`income`, `expense`, `transfer`) and the transfer leg.
 - **Internal transfers are never income or expense.** They are stored as two linked `transfer` legs and excluded from analytics, budgets, scenario baselines and forecasts. Credit-card repayments from a bank account are transfers. Transfer fees are recorded as a separate expense.
+- **Transfers are atomic.** Only the transfers service creates, edits or deletes legs. It writes both legs, any fee expense and the audit events in **one database transaction**. The generic transaction endpoints reject changes to a single leg. A deferred database check rejects any commit that leaves a transfer group without exactly one `out` and one `in` leg (see [DATABASE_DESIGN.md §3.7](DATABASE_DESIGN.md#37-transactions--mvp)).
 - Account balances are **computed** (opening balance + transactions), not stored.
 
 ### 4.2 Exchange-rate service
@@ -155,17 +169,38 @@ class <Live>Provider:             # later: any HTTP rate API, selected by config
 
 ### 4.3 Authentication and authorisation
 
-- Email + password, Argon2id hashing, access JWT (15 min) + rotating refresh token (14 days, `HttpOnly; Secure; SameSite=Strict` cookie, stored hashed, reuse detection). Details in [SECURITY.md §2](SECURITY.md#2-authentication-and-session-management).
-- The SPA and API are served from the **same site** (same origin behind a reverse proxy, or sibling subdomains) so the strict refresh cookie works; in development Vite proxies `/api` to the backend.
+- Email + password, Argon2id hashing, access JWT (15 min, kept in memory only) + rotating refresh token (14 days, `HttpOnly; Secure; SameSite=Strict` cookie, stored hashed, reuse detection). Details in [SECURITY.md §2](SECURITY.md#2-authentication-and-session-management).
+- **Same-site deployment is a requirement**, because the refresh cookie is `SameSite=Strict`:
+  - Default: **one origin**. A reverse proxy serves the SPA at `https://app.<domain>/` and forwards `/api/*` to the API, so no CORS is needed. In development the Vite dev server proxies `/api` the same way.
+  - Allowed alternative: sibling subdomains of one registrable domain (e.g. `app.` and `api.`), with CORS allowing only the app origin.
+  - Not supported: the SPA and API on different registrable domains, or on platform default domains that are on the Public Suffix List (e.g. separate `*.vercel.app` and `*.onrender.com` hosts). Browsers treat these as cross-site and would not send the cookie.
+  - TLS everywhere outside local development, with HSTS. The API trusts `X-Forwarded-*` headers only from the proxy.
+- CSRF: the only cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`) also require a custom header and an `Origin` matching the configured app origin. All other endpoints use the bearer token.
 - **Strict user-level isolation via one access-scope component.** Every request builds a `Principal(user_id)`; services obtain data only through `scope.owned(Model)` / `scope.get_owned_or_404(Model, id)`, which apply the ownership filter. No service writes its own `WHERE user_id = …`.
 
 ### 4.4 Household-ready ownership (not implemented in MVP)
 
-Every user-owned row has `user_id` (owner). Shared households are a future release; the model stays extensible:
+Every user-owned row has `user_id` (owner). Shared household expenses and budgets are a future release. **Supporting them will need schema migrations, role-based permissions, API and UI changes, not just a different ownership filter.** The MVP builds nothing household-related, but keeps that work contained:
 
-- Because all access goes through the access scope (§4.3), adding households changes **one component**: the scope's filter becomes `user_id = :me OR household_id IN (:my_households)`.
-- Households will be **additive**: new `households` and `household_members` tables plus a nullable `household_id` on shareable tables (accounts, categories, budgets). Personal data keeps working unchanged; no backfill is required.
-- Until then, no household tables, columns or endpoints exist.
+- All data access goes through the access scope (§4.3), and services receive a `Principal` rather than a bare `user_id`. The scope can therefore grow from an ownership filter into permission checks (`authorize(principal, action, resource)`) without rewriting every service.
+- `audit_events` already record the acting user, which households will need to tell the actor apart from the owner.
+- Originals and historical rates are preserved (§4.1), so household totals can be converted into a household reporting currency even when members use different ones.
+- No household tables, columns, roles or endpoints exist until that release.
+
+Anticipated changes for the household release:
+
+| Area | Change |
+|---|---|
+| Membership | New `households`, `household_members (household_id, user_id, role)` and `household_invitations` tables |
+| Roles and permissions | Roles such as `owner`, `admin`, `member`, `viewer`, mapped to actions (view, create, edit, delete, manage budgets, manage members), checked per action rather than as a row filter alone |
+| Shared data | Nullable `household_id` on `accounts`, `categories`, `budgets` (later `scenarios`); `NULL` = personal |
+| Transactions | `created_by_user_id` (backfilled from `user_id`); visibility follows the account |
+| Constraints | Per-user unique keys (account name, category name, budget per category and month) become per-owner partial unique indexes |
+| Reporting | Household reporting currency; household totals re-convert original amounts with historical rates |
+| Leaving or deleting an account | Rules for shared rows when a member leaves (e.g. ownership transfers to the household) |
+| API and UI | Household and invitation endpoints, a personal/household scope switcher, owner shown on shared resources |
+
+The schema migrations are listed in [DATABASE_DESIGN.md §7](DATABASE_DESIGN.md#7-future-households-not-in-mvp).
 
 ### 4.5 AI integration
 
@@ -275,7 +310,7 @@ spendiq-ai/
 |---|---|
 | Local | `docker compose up` → PostgreSQL, API (hot reload), web (Vite dev server with `/api` proxy). `.env` from `.env.example`. |
 | CI (GitHub Actions) | **backend** (ruff, mypy, pytest with Postgres service), **frontend** (eslint, `tsc --noEmit`, vitest, build), **e2e** (Compose stack + Playwright with fake AI). `pip-audit`, `npm audit`, Dependabot. |
-| Deployment | Cloud-agnostic: two OCI images (API; web served by a static server/reverse proxy) + managed PostgreSQL + S3-compatible storage, configured only via environment variables (12-factor). Runs on any container platform. Hosting region and data residency are decided before production. |
+| Deployment | Cloud-agnostic: two OCI images (API; web served by a reverse proxy that also forwards `/api` to the API, giving one origin; see §4.3) + managed PostgreSQL + S3-compatible storage, configured only via environment variables (12-factor). Runs on any container platform. Hosting region and data residency are decided before production. |
 
 ## 8. Testing strategy
 
@@ -299,7 +334,7 @@ spendiq-ai/
 | Live FX provider + scheduled job | After MVP, once a provider and licence are chosen |
 | Redis + worker queue | Long-running imports, scheduled jobs, or multiple API replicas |
 | S3-compatible storage | First non-local deployment |
-| Households (tables + `household_id`) | Shared household release (§4.4) |
+| Households (schema migrations, roles and permissions) | Shared household release (§4.4) |
 | Read-optimised aggregates | Dashboard queries exceed performance targets |
 | Separate AI/import service | AI workload needs independent scaling or isolation |
 | pgvector / embeddings | Assistant needs semantic search beyond SQL filters |

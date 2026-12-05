@@ -60,7 +60,7 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 
 - FR-2.1 Create financial accounts (bank, cash, credit card, wallet), each with one currency and an opening balance.
 - FR-2.2 Record income, expense and transfer transactions with amount, currency, date, category, merchant, notes.
-- FR-2.3 Transfers between the user's own accounts, including across currencies, record both legs (e.g. AED → INR remittance) and the effective rate.
+- FR-2.3 Transfers between the user's own accounts, including across currencies, record both legs (e.g. AED → INR remittance) and the effective rate. Both legs are saved, changed or deleted together, or not at all.
 - FR-2.3a **Internal transfers are never counted as income or expenses** — in analytics, budgets, scenarios or forecasts. Transfer fees are recorded as a separate expense.
 - FR-2.4 Edit and delete transactions (soft delete, audit trail).
 - FR-2.5 List, search and filter transactions by date range, account, category, type, amount, text.
@@ -69,10 +69,10 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 ### 4.3 Multi-currency — MVP
 
 - FR-3.1 Supported account currencies: AED, INR, USD (extensible list).
-- FR-3.2 Each transaction keeps its **original** amount/currency and a **snapshot** of the rate and converted amount in the user's base currency at the transaction date.
+- FR-3.2 Each transaction keeps its **original** amount/currency and a **snapshot** of the rate and converted amount in the user's base currency at the transaction date. Originals and historical rates are never overwritten, so other reporting currencies can be supported later.
 - FR-3.3 Exchange rates are stored per day. The MVP uses seeded synthetic rates, **clearly labelled as illustrative** in the API and UI. A live provider is integrated later through a provider-independent exchange-rate service interface.
 - FR-3.3a The exact rate used for each conversion (value, rate date, source) is stored with the transaction, so historical figures never change.
-- FR-3.3b All conversions use `Decimal` arithmetic with defined rounding.
+- FR-3.3b All conversions use `Decimal` arithmetic with explicit precision and rounding rules (half-even to the currency's minor units, one rounding step per conversion).
 - FR-3.4 Users may override the rate on a transaction (e.g. the actual rate their exchange house gave).
 
 ### 4.4 Dashboard and analytics — MVP
@@ -89,7 +89,7 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 - FR-5.3 Copy last month's budgets to a new month.
 - FR-5.4 (P2) Rollover of unused amounts.
 
-### 4.6 AI receipt scanning — MVP (last MVP item; can slip to P1)
+### 4.6 AI receipt scanning — MVP stretch (deferred to P1 if necessary)
 
 - FR-6.1 Upload a receipt photo or PDF (JPEG/PNG/PDF, ≤ 10 MB).
 - FR-6.2 AI extracts merchant, date, total, currency, VAT amount, TRN and suggested category as structured data with confidence. Unreadable fields are left empty — **the AI never guesses or invents values**; totals are cross-checked in code.
@@ -160,7 +160,7 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 ## 7. Assumptions
 
 1. One user owns their data; household sharing comes in a later release.
-2. The reporting currency defaults to AED and cannot be changed once transactions exist (MVP simplification).
+2. The reporting currency defaults to AED and cannot be changed once transactions exist (MVP simplification); original amounts, currencies and rates are kept so this can be lifted later.
 3. UAE hosting is not required for the MVP; regional hosting and data residency are evaluated before production.
 4. OpenAI API is the only AI provider; it is accessed only from the backend.
 
@@ -173,10 +173,11 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 | Exchange rates | Seeded rates labelled illustrative for the MVP; provider-independent exchange-rate service; store the rate used for every conversion |
 | Bank imports | Generic CSV first; extensible adapters for Emirates NBD, ADCB, HDFC, SBI later |
 | Authentication | Email/password + JWT (access + refresh), secure hashing, token expiry, strict user-level isolation; no UAE PASS or managed auth now |
-| Households | Future release; ownership/authorisation model kept extensible, nothing implemented in the MVP |
+| Households | Future release (membership, roles, shared data); requires planned schema migrations; nothing implemented in the MVP |
 | Frontend libraries | React Router, TanStack Query, react-hook-form and Zod approved |
-| Reporting currency | AED by default |
+| Reporting currency | AED by default; fixed once transactions exist in the MVP; originals preserved for future alternatives |
 | Scenario simulator | Basic version included in the MVP |
+| MVP priority | Auth, accounts, transactions, dashboard, budgets, what-if simulator; AI receipt scanning deferrable |
 
 **Still open (not blocking the MVP)**
 

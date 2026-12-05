@@ -15,7 +15,7 @@ SpendIQ goes beyond expense tracking: it manages income and expenses across AED,
 | Monthly budgets | MVP |
 | Financial dashboard and analytics | MVP |
 | Basic what-if scenario simulator | MVP |
-| AI receipt scanning | MVP (stretch) |
+| AI receipt scanning | MVP stretch (may move to P1) |
 | Bank statement import (generic CSV, then Emirates NBD, ADCB, HDFC, SBI adapters) | P1 |
 | Transaction reconciliation and duplicate detection | P1 |
 | Predictive cash flow | P1 |
