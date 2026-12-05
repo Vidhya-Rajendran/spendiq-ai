@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     environment: Environment = "development"
     log_level: str = "INFO"
     database_url: str = Field(
-        default="postgresql+psycopg://spendiq:spendiq@localhost:5432/spendiq",
+        default="postgresql+psycopg://spendiq:spendiq_local_dev@localhost:5432/spendiq",
         description="SQLAlchemy URL for PostgreSQL (psycopg 3 driver).",
     )
     database_connect_timeout_seconds: int = 3

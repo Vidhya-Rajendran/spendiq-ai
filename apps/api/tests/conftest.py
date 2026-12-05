@@ -9,7 +9,7 @@ from app.main import create_app
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
-    "postgresql+psycopg://spendiq:spendiq@localhost:5432/spendiq_test",
+    "postgresql+psycopg://spendiq:spendiq_local_dev@localhost:5432/spendiq_test",
 )
 
 
