@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft for review |
+| Status | Revised after stakeholder decisions (see §8) |
 | Scope | Product vision, users, functional and non-functional requirements |
 | Related | [Architecture](ARCHITECTURE.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md) |
 
@@ -33,13 +33,15 @@ SpendIQ is an AI-powered personal financial intelligence platform for UAE reside
 1. Accurate, auditable record of income, expenses and transfers across AED, INR and USD.
 2. Fast data entry: manual, receipt photo, and bank-statement import.
 3. Actionable insight: dashboards, budgets, cash-flow forecast, what-if simulation, conversational Q&A.
-4. Trustworthy by design: correct money arithmetic, no silent data changes, user owns and can export/delete data.
+4. Trustworthy by design: deterministic `Decimal` arithmetic, no silent data changes, AI never invents values, user owns and can export/delete data.
+5. A modern, responsive, premium SaaS-style experience on desktop and mobile.
 
 **Non-goals (for now)**
 
 - Moving money, payments, or investment advice (SpendIQ is informational only).
 - Direct bank API connections / screen scraping.
-- Shared household accounts and multi-user workspaces.
+- Shared household expenses and budgets (planned for a future release; the ownership model stays extensible).
+- UAE PASS, social login or managed identity providers.
 - Native mobile apps (responsive web only).
 - Tax filing.
 
@@ -50,7 +52,7 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 ### 4.1 Accounts and authentication — MVP
 
 - FR-1.1 Register and sign in with email and password.
-- FR-1.2 Choose a base (reporting) currency at signup — default AED; time zone default Asia/Dubai.
+- FR-1.2 Reporting (base) currency defaults to **AED** (selectable at signup; fixed once transactions exist in the MVP); time zone defaults to Asia/Dubai.
 - FR-1.3 Sign out; sessions expire and can be revoked.
 - FR-1.4 (P1) Export all personal data (JSON/CSV) and delete the account.
 
@@ -58,16 +60,19 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 
 - FR-2.1 Create financial accounts (bank, cash, credit card, wallet), each with one currency and an opening balance.
 - FR-2.2 Record income, expense and transfer transactions with amount, currency, date, category, merchant, notes.
-- FR-2.3 Transfers between accounts in different currencies record both legs (e.g. AED → INR remittance) and the effective rate.
+- FR-2.3 Transfers between the user's own accounts, including across currencies, record both legs (e.g. AED → INR remittance) and the effective rate.
+- FR-2.3a **Internal transfers are never counted as income or expenses** — in analytics, budgets, scenarios or forecasts. Transfer fees are recorded as a separate expense.
 - FR-2.4 Edit and delete transactions (soft delete, audit trail).
 - FR-2.5 List, search and filter transactions by date range, account, category, type, amount, text.
 - FR-2.6 Default category set (Groceries, Rent, Utilities, Transport, Dining, Remittance, School Fees, Salary, …), user-defined categories and one level of sub-categories.
 
 ### 4.3 Multi-currency — MVP
 
-- FR-3.1 Supported currencies: AED, INR, USD (extensible list).
+- FR-3.1 Supported account currencies: AED, INR, USD (extensible list).
 - FR-3.2 Each transaction keeps its **original** amount/currency and a **snapshot** of the rate and converted amount in the user's base currency at the transaction date.
-- FR-3.3 Exchange rates stored per day; MVP uses seeded/manually entered rates; P1 adds a scheduled rate provider.
+- FR-3.3 Exchange rates are stored per day. The MVP uses seeded synthetic rates, **clearly labelled as illustrative** in the API and UI. A live provider is integrated later through a provider-independent exchange-rate service interface.
+- FR-3.3a The exact rate used for each conversion (value, rate date, source) is stored with the transaction, so historical figures never change.
+- FR-3.3b All conversions use `Decimal` arithmetic with defined rounding.
 - FR-3.4 Users may override the rate on a transaction (e.g. the actual rate their exchange house gave).
 
 ### 4.4 Dashboard and analytics — MVP
@@ -87,15 +92,15 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 ### 4.6 AI receipt scanning — MVP (last MVP item; can slip to P1)
 
 - FR-6.1 Upload a receipt photo or PDF (JPEG/PNG/PDF, ≤ 10 MB).
-- FR-6.2 AI extracts merchant, date, total, currency, VAT amount, TRN and suggested category as structured data with confidence.
+- FR-6.2 AI extracts merchant, date, total, currency, VAT amount, TRN and suggested category as structured data with confidence. Unreadable fields are left empty — **the AI never guesses or invents values**; totals are cross-checked in code.
 - FR-6.3 User reviews/edits the extraction before a transaction is created — **nothing is saved as a transaction without confirmation**.
 - FR-6.4 The receipt image stays attached to the transaction.
 - FR-6.5 Re-uploading the same file is detected (content hash).
 
 ### 4.7 Bank statement import — P1
 
-- FR-7.1 Upload CSV statements (P2: XLSX, PDF) for a chosen account.
-- FR-7.2 Column mapping with saved per-bank presets; AI-suggested mapping and categories for unknown formats.
+- FR-7.1 Upload CSV statements (later: XLSX, PDF) for a chosen account through a **generic CSV import** with user-defined column mapping.
+- FR-7.2 Extensible bank-specific adapters, starting with the target banks **Emirates NBD, ADCB, HDFC and SBI** (added after the generic importer). AI may suggest column mappings and categories, never amounts or dates.
 - FR-7.3 Preview parsed rows before committing; commit is atomic (all or nothing).
 - FR-7.4 Re-importing an overlapping date range never creates duplicates silently.
 
@@ -112,11 +117,13 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 - FR-9.2 Project daily balance for the next 30/60/90 days with a confidence range.
 - FR-9.3 Warn when projected balance falls below a user-defined threshold.
 
-### 4.10 What-if scenario simulation — P2
+### 4.10 What-if scenario simulation — MVP (basic), P1 (advanced)
 
-- FR-10.1 Apply hypothetical changes to the forecast: salary change, new recurring expense (e.g. car loan), one-off purchase, remittance amount change, INR/AED rate change, rent increase.
-- FR-10.2 Compare scenario vs baseline (end balance, lowest balance, savings rate).
-- FR-10.3 Save and name scenarios.
+- FR-10.1 (MVP) Baseline from the user's data: average monthly income and expenses over the last 3 complete months (transfers excluded) and current total savings in AED; editable by the user.
+- FR-10.2 (MVP) Apply changes: income change, expense change (overall or per category), new recurring commitment (e.g. car loan for N months), one-off income or expense.
+- FR-10.3 (MVP) Monthly projection over 1–36 months comparing baseline vs scenario: income, expenses, net savings, cumulative projected savings, and the first month savings would go negative.
+- FR-10.4 (MVP) Calculations are deterministic (same inputs → same outputs) and performed by tested code, not AI.
+- FR-10.5 (P1) Save and name scenarios; daily granularity on top of the cash-flow forecast; INR/AED rate change scenarios.
 
 ### 4.11 Conversational AI financial assistant — P2
 
@@ -130,11 +137,14 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 
 | Area | Requirement |
 |---|---|
-| Correctness | Money stored as fixed-point decimals (never floats); every converted amount reproducible from stored rate. |
+| Correctness | Money stored as fixed-point decimals (never floats); every converted amount reproducible from its stored rate. |
+| Determinism | All financial calculations are pure functions with unit tests; no AI involvement in any figure. |
 | Security & privacy | See [SECURITY.md](SECURITY.md). Strict per-user data isolation; data minimisation for AI calls. |
 | Performance | p95 < 300 ms for CRUD/list endpoints at 10k transactions per user; dashboard < 1 s. Receipt extraction < 20 s. |
+| Portability | Cloud-agnostic: containers + environment configuration, no provider-specific services. |
 | Availability | Single-region deployment acceptable for early stages; daily DB backups. |
-| Usability | Responsive (mobile-first) web UI; English first, layout ready for Arabic/RTL later. |
+| Test & demo data | Synthetic data only in development, tests and demonstrations. |
+| User experience | Modern, premium SaaS-style UI: responsive (375–1440 px), light/dark themes, loading/empty states, clear labelling of illustrative rates and AI suggestions. English first, layout ready for Arabic/RTL later. |
 | Accessibility | WCAG 2.1 AA for core flows (shadcn/ui on Radix primitives helps). |
 | Observability | Structured JSON logs with request IDs; no secrets or full statement contents in logs. |
 | Maintainability | Typed code (mypy/TypeScript strict), automated tests in CI, documented API (OpenAPI). |
@@ -149,15 +159,27 @@ Priority: **MVP** = two-day MVP · **P1** = next increment · **P2** = later.
 
 ## 7. Assumptions
 
-1. One user owns their data; no sharing in the first releases.
-2. Base currency is chosen per user (default AED); changing it later re-computes reports from stored original amounts and rates, not from stored base amounts.
-3. Hosting provider and data-residency requirements will be decided before production launch.
+1. One user owns their data; household sharing comes in a later release.
+2. The reporting currency defaults to AED and cannot be changed once transactions exist (MVP simplification).
+3. UAE hosting is not required for the MVP; regional hosting and data residency are evaluated before production.
 4. OpenAI API is the only AI provider; it is accessed only from the backend.
 
-## 8. Open questions
+## 8. Decisions and open questions
 
-1. **Hosting / data residency** — is UAE in-country hosting required at launch?
-2. **FX rate source** — which provider (and licence) for daily AED/INR/USD rates after the MVP?
-3. **Priority banks** for statement import presets (e.g. Emirates NBD, ADCB, FAB, Mashreq)?
-4. **Authentication** — in-house email/password (assumed) vs managed identity provider; is social login / UAE PASS needed?
-5. **Households** — is shared/family budgeting expected in the first year? (Affects the data model if added late.)
+| Topic | Decision |
+|---|---|
+| Architecture | Modular monolith approved |
+| Hosting | UAE hosting not mandatory for the MVP; stay cloud-agnostic and deployment-ready; evaluate regional hosting/data residency before production |
+| Exchange rates | Seeded rates labelled illustrative for the MVP; provider-independent exchange-rate service; store the rate used for every conversion |
+| Bank imports | Generic CSV first; extensible adapters for Emirates NBD, ADCB, HDFC, SBI later |
+| Authentication | Email/password + JWT (access + refresh), secure hashing, token expiry, strict user-level isolation; no UAE PASS or managed auth now |
+| Households | Future release; ownership/authorisation model kept extensible, nothing implemented in the MVP |
+| Frontend libraries | React Router, TanStack Query, react-hook-form and Zod approved |
+| Reporting currency | AED by default |
+| Scenario simulator | Basic version included in the MVP |
+
+**Still open (not blocking the MVP)**
+
+1. Live FX rate provider and licence.
+2. Production hosting provider and region.
+3. Scope of household sharing (shared accounts only, or also shared budgets and categories).

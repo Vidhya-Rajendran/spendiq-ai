@@ -12,8 +12,10 @@
 | Topic | Convention |
 |---|---|
 | Format | JSON (`application/json`); uploads use `multipart/form-data` |
-| Auth | `Authorization: Bearer <access_token>` on all endpoints except register/login/refresh/health |
-| Money | Decimal **strings** with a currency: `{"amount": "1250.50", "currency": "AED"}` |
+| Auth | `Authorization: Bearer <access_token>` on all endpoints except register, login, refresh, logout (cookie-based) and health |
+| Money | Decimal **strings** with a currency: `{"amount": "1250.50", "currency": "AED"}`; percentages and rates are also strings |
+| Reporting currency | Aggregates are in the user's reporting currency (default AED) and always include `currency` |
+| Transfers | Excluded from all income, expense, budget, analytics and scenario figures |
 | Dates | `occurred_on`: `YYYY-MM-DD`; timestamps: ISO 8601 UTC (`2026-12-05T08:00:00Z`); months: `YYYY-MM` |
 | IDs | UUID strings |
 | Pagination | Cursor-based for transactions (`?limit=50&cursor=...` → `next_cursor`); `limit` max 200. Small collections return full lists. |
@@ -69,7 +71,7 @@ Phase: **MVP**, **P1**, **P2**.
 | POST | `/auth/refresh` | Rotate refresh cookie, return new access token | MVP |
 | POST | `/auth/logout` | Revoke current refresh token | MVP |
 | GET | `/me` | Current user profile | MVP |
-| PATCH | `/me` | Update name, base currency, time zone | MVP |
+| PATCH | `/me` | Update name, time zone; reporting currency only while the user has no transactions | MVP |
 | POST | `/me/password` | Change password (revokes other sessions) | P1 |
 | GET | `/me/export` | Download all personal data (JSON/CSV zip) | P1 |
 | DELETE | `/me` | Delete account (requires password) | P1 |
@@ -79,9 +81,10 @@ Phase: **MVP**, **P1**, **P2**.
 | Method | Path | Description | Phase |
 |---|---|---|---|
 | GET | `/currencies` | Supported currencies | MVP |
-| GET | `/fx/rates?base=USD&quote=AED&date=2026-12-01` | Effective rate for a date | MVP |
-| GET | `/fx/convert?amount=100&from=INR&to=AED&date=...` | Convert an amount | MVP |
-| PUT | `/fx/rates` | Upsert manual rate (admin/dev only in MVP) | MVP |
+| GET | `/fx/rates?base=USD&quote=AED&date=2026-12-01` | Effective rate for a date, with `rate_date`, `source`, `is_illustrative` | MVP |
+| GET | `/fx/convert?amount=100&from=INR&to=AED&date=...` | Convert an amount (same fields + converted amount) | MVP |
+
+There is no endpoint for writing global rates: rates are loaded only by `ExchangeRateProvider` implementations (MVP: the illustrative seed command). Users can still enter a manual rate on an individual transaction.
 
 ### Accounts
 
@@ -133,7 +136,7 @@ Phase: **MVP**, **P1**, **P2**.
 | GET | `/analytics/trend?months=12` | Monthly income/expense series | MVP |
 | GET | `/analytics/currency-exposure` | Balances grouped by currency | P1 |
 
-### Documents & receipts
+### Documents & receipts (MVP stretch)
 
 | Method | Path | Description | Phase |
 |---|---|---|---|
@@ -143,20 +146,20 @@ Phase: **MVP**, **P1**, **P2**.
 | POST | `/receipts/{id}/confirm` | Create transaction from (edited) extraction | MVP |
 | POST | `/receipts/{id}/retry` | Retry failed/stuck extraction | MVP |
 | DELETE | `/receipts/{id}` | Discard receipt and file (if not confirmed) | MVP |
-| GET | `/documents/{id}/content` | Stream the file (owner only, short-lived) | MVP |
+| GET | `/documents/{id}/content` | Stream the file (owner only; fetched with the bearer token and displayed via a blob URL) | MVP stretch |
 
 ### Statement imports — P1
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/imports` | Upload statement for an account (`multipart`: `file`, `account_id`, optional `bank_preset`) |
+| POST | `/imports` | Upload statement for an account (`multipart`: `file`, `account_id`, optional `adapter`; auto-detected if omitted) |
 | GET | `/imports` / `/imports/{id}` | List / get batch with counts and status |
 | PUT | `/imports/{id}/mapping` | Set column mapping; re-parses rows |
 | GET | `/imports/{id}/rows?match_status=` | Staged rows with duplicate status and suggested category |
 | PATCH | `/imports/{id}/rows/{row_id}` | Change decision (`import`/`skip`/`merge`), category, description |
 | POST | `/imports/{id}/commit` | Atomically create transactions for accepted rows (idempotent) |
 | POST | `/imports/{id}/cancel` | Cancel batch |
-| GET | `/imports/presets` | Known bank CSV presets |
+| GET | `/imports/adapters` | Available statement adapters (`generic_csv` first; Emirates NBD, ADCB, HDFC, SBI added in Phase 7) |
 
 ### Reconciliation — P1
 
@@ -170,13 +173,13 @@ Phase: **MVP**, **P1**, **P2**.
 
 | Method | Path | Description | Phase |
 |---|---|---|---|
+| GET | `/scenarios/baseline` | Baseline derived from the last 3 complete months (transfers excluded) and current savings | MVP |
+| POST | `/scenarios/simulate` | Stateless monthly projection: baseline vs scenario | MVP |
 | GET | `/forecast/cash-flow?horizon_days=90&account_ids=` | Daily projected balance with confidence band, low-balance warnings | P1 |
 | GET | `/forecast/recurring` | Detected recurring series | P1 |
 | PATCH | `/forecast/recurring/{id}` | Confirm/ignore a detected series | P1 |
-| POST | `/scenarios/simulate` | Run an unsaved scenario vs baseline | P2 |
-| GET / POST | `/scenarios` | List / save scenarios | P2 |
-| GET / PATCH / DELETE | `/scenarios/{id}` | Manage saved scenario | P2 |
-| POST | `/scenarios/{id}/run` | Run a saved scenario | P2 |
+| GET / POST | `/scenarios` | List / save scenarios | P1 |
+| GET / PATCH / DELETE | `/scenarios/{id}` | Manage saved scenario | P1 |
 
 ### Assistant — P2
 
@@ -207,7 +210,8 @@ Phase: **MVP**, **P1**, **P2**.
  "description": "Weekly groceries", "notes": null}
 // 201 response
 {"id": "…", "account_id": "…", "type": "expense", "amount": "245.75", "currency": "AED",
- "fx_rate": "1.0000000000", "fx_rate_source": "same_currency",
+ "fx_rate": "1.0000000000", "fx_rate_source": "same_currency", "fx_rate_id": null,
+ "fx_rate_date": null, "is_illustrative": false,
  "base_amount": "245.75", "base_currency": "AED",
  "occurred_on": "2026-12-03", "category_id": "…", "merchant": "Carrefour",
  "description": "Weekly groceries", "vat_amount": null, "source": "manual",
@@ -215,6 +219,15 @@ Phase: **MVP**, **P1**, **P2**.
 ```
 
 Optional `fx_rate` in the request overrides the table rate (`fx_rate_source: "manual"`).
+
+The same request for an INR account stores the rate used (illustrative example values):
+
+```json
+{"amount": "1000.00", "currency": "INR",
+ "fx_rate": "0.0440000000", "fx_rate_source": "rate_table", "fx_rate_id": "…",
+ "fx_rate_date": "2026-12-03", "is_illustrative": true,
+ "base_amount": "44.00", "base_currency": "AED"}
+```
 
 ### POST `/transfers` (AED → INR remittance)
 
@@ -268,21 +281,31 @@ POST /receipts/{id}/confirm  body: {"account_id": "…", "amount": "157.50", "cu
 
 Uploading a file already uploaded by the same user returns `409` with the existing receipt ID.
 
-### POST `/scenarios/simulate` — P2
+### POST `/scenarios/simulate` — MVP
+
+All values in the reporting currency (AED). `baseline` is optional; when omitted, the server uses `GET /scenarios/baseline`. Percentages apply to the baseline value (no compounding).
 
 ```json
 // request
-{"horizon_days": 180, "adjustments": [
-  {"kind": "recurring_expense", "label": "Car loan", "amount": "1800.00", "currency": "AED", "cadence": "monthly", "start_on": "2027-01-01"},
-  {"kind": "income_change", "percent": "-10", "start_on": "2027-03-01"},
-  {"kind": "fx_change", "pair": "AED/INR", "percent": "2"}
-]}
+{"months": 12, "start_month": "2027-01",
+ "baseline": {"monthly_income": "18000.00", "monthly_expenses": "12000.00", "starting_savings": "10000.00"},
+ "adjustments": [
+   {"kind": "recurring_commitment", "label": "Car loan", "amount": "1800.00", "start_month": "2027-01", "months": 12},
+   {"kind": "income_change", "percent": "10", "start_month": "2027-04"},
+   {"kind": "expense_change", "amount": "-300.00", "category_id": "…dining…", "start_month": "2027-01"},
+   {"kind": "one_off", "direction": "expense", "label": "Annual flight home", "amount": "3500.00", "month": "2027-07"}
+ ]}
 // response
-{"baseline": {"end_balance": "41200.00", "min_balance": "12050.00", "min_balance_on": "2027-01-03"},
- "scenario": {"end_balance": "22840.00", "min_balance": "4310.00", "min_balance_on": "2027-05-03"},
- "series": [{"date": "2027-01-01", "baseline": "…", "scenario": "…"}],
- "currency": "AED"}
+{"currency": "AED", "months": 12,
+ "baseline": {"total_net_savings": "72000.00", "ending_savings": "82000.00", "average_savings_rate": "33.33"},
+ "scenario": {"total_net_savings": "…", "ending_savings": "…", "average_savings_rate": "…", "first_negative_month": null},
+ "difference": {"ending_savings": "…"},
+ "series": [{"month": "2027-01",
+             "baseline": {"income": "18000.00", "expenses": "12000.00", "net": "6000.00", "cumulative": "16000.00"},
+             "scenario": {"income": "18000.00", "expenses": "13500.00", "net": "4500.00", "cumulative": "14500.00"}}]}
 ```
+
+Validation: `months` 1–36; amounts are positive except `expense_change`/`income_change.amount`, which may be negative; `percent` between −100 and 1000; at most 20 adjustments.
 
 ## 4. Assistant tool contracts — P2
 
@@ -295,7 +318,7 @@ Tools exposed to the model via OpenAI tool calling. The backend injects `user_id
 | `get_budget_status` | `month` | `budgets` service |
 | `get_account_balances` | — | `accounts` service |
 | `forecast_cash_flow` | `horizon_days ≤ 365` | `forecasting` service |
-| `simulate_scenario` | `adjustments[]`, `horizon_days` | `scenarios` service |
+| `simulate_scenario` | `adjustments[]`, `months` | `scenarios` service |
 | `convert_currency` | `amount`, `from`, `to`, `date?` | `fx` service |
 
 All tools are read-only. Suggested writes (e.g. "create a Dining budget of AED 700") are returned as a structured `proposed_action` that the UI asks the user to confirm and then calls the normal REST endpoint.

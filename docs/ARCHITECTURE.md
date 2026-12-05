@@ -2,33 +2,34 @@
 
 | | |
 |---|---|
-| Status | Proposed |
-| Related | [Database design](DATABASE_DESIGN.md) · [API specification](API_SPECIFICATION.md) · [Security](SECURITY.md) |
+| Status | Approved direction (modular monolith); details under review |
+| Related | [Database design](DATABASE_DESIGN.md) · [API specification](API_SPECIFICATION.md) · [Security](SECURITY.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md) |
 
 ## 1. Architectural drivers
 
-1. **Financial correctness** — exact decimal arithmetic, reproducible currency conversion, auditable changes.
-2. **Privacy** — highly sensitive personal financial data; strict per-user isolation; minimal data sent to AI.
-3. **AI as an assistant, not an authority** — AI extracts and explains; deterministic code calculates; the user confirms writes.
+1. **Financial correctness** — exact `Decimal` arithmetic, deterministic and independently testable calculations, reproducible currency conversion, auditable changes.
+2. **Privacy** — highly sensitive personal financial data; strict per-user isolation; minimal data sent to AI; synthetic data only in development and demos.
+3. **AI as an assistant, not an authority** — AI extracts and explains; deterministic code calculates; the user confirms every write. AI never invents transaction values or performs financial calculations.
 4. **Small team, fast iteration** — one deployable backend, one frontend, simple local setup.
-5. **Room to grow** — clear module boundaries so heavy features (imports, forecasting, AI) can be split out later if needed.
+5. **Cloud-agnostic and deployment-ready** — standard containers and environment-based configuration; no dependency on a specific cloud provider's proprietary services.
+6. **Room to grow** — clear module boundaries and extension points (exchange-rate providers, bank statement adapters, households) without building them before they are needed.
 
-## 2. Recommended style: modular monolith
+## 2. Architecture style: modular monolith
 
 A single FastAPI service organised into domain modules, a React single-page app, and one PostgreSQL database.
 
-**Why not microservices?** The domains share one data model (transactions) and one user. Microservices would add network boundaries, distributed transactions and operational cost with no benefit at this scale. Module boundaries inside the monolith keep the option to extract a service later (e.g. an AI/import worker).
+**Why not microservices?** The domains share one data model (transactions) and one user. Microservices would add network boundaries, distributed transactions and operational cost with no benefit at this scale. Module boundaries inside the monolith keep the option to extract a service later.
 
-**What we deliberately do not add for the MVP:** message brokers, Redis, Kubernetes, separate auth service, vector database, event sourcing. Each has a documented trigger for adoption in §9.
+**Deliberately not in the MVP:** message brokers, Redis, Kubernetes, a separate auth service, a vector database, event sourcing, cloud-specific services. §10 lists the trigger for adopting each.
 
 ```mermaid
 flowchart LR
-    U[User browser] -->|HTTPS| WEB[React SPA<br/>Vite build served as static files]
+    U[User browser] -->|HTTPS, same site| WEB[React SPA<br/>static build]
     WEB -->|REST /api/v1 JSON| API[FastAPI modular monolith]
     API --> DB[(PostgreSQL 16)]
     API --> FS[(File storage<br/>local volume → S3-compatible)]
     API -->|Structured outputs<br/>Tool calling| OAI[OpenAI API]
-    API -.->|P1: daily job| FX[FX rate provider]
+    API -.->|Later: ExchangeRateProvider| FX[Live FX provider]
 ```
 
 ## 3. Components
@@ -40,13 +41,23 @@ flowchart LR
 | Build / language | Vite + React + TypeScript (`strict`) |
 | UI | Tailwind CSS + shadcn/ui (Radix primitives, accessible) |
 | Charts | Recharts |
-| Routing | React Router *(recommended addition)* |
-| Server state | TanStack Query — caching, retries, invalidation *(recommended addition)* |
-| Forms / validation | react-hook-form + zod *(recommended addition)* |
+| Routing | React Router |
+| Server state | TanStack Query (caching, retries, invalidation after mutations) |
+| Forms / validation | react-hook-form + Zod |
 | API types | Generated from the backend OpenAPI schema (`openapi-typescript`) so frontend and backend never drift |
-| Money display | `Intl.NumberFormat` with currency; amounts received as decimal **strings**, never parsed into floats for arithmetic |
+| Money display | `Intl.NumberFormat` with currency code; amounts arrive as decimal **strings** and are only formatted, never used for arithmetic in the browser |
 
-Structure is feature-based (`features/transactions`, `features/budgets`, …) with shared `components/ui` (shadcn) and `lib/` (API client, formatting).
+Structure is feature-based (`features/dashboard`, `features/transactions`, `features/budgets`, `features/scenarios`, …) with shared `components/ui` (shadcn) and `lib/` (API client, formatting).
+
+#### UI design principles (premium SaaS style)
+
+- **Design tokens** — colours, radii, spacing and typography defined once as Tailwind/shadcn CSS variables; light and dark themes.
+- **Layout** — collapsible sidebar navigation on desktop; top bar + slide-over navigation on mobile; content constrained to readable widths.
+- **Responsive** — designed mobile-first and verified at 375 px, 768 px and 1280 px.
+- **Finance-grade numbers** — tabular numerals, right-aligned amounts, explicit currency codes, consistent colour semantics (income/expense/over-budget) never relying on colour alone.
+- **Polish** — skeleton loaders, helpful empty states, inline validation, toast feedback, keyboard-accessible dialogs.
+- **Transparency** — illustrative exchange rates and AI-suggested values are visibly labelled.
+- **Accessibility** — WCAG 2.1 AA contrast and keyboard navigation for core flows.
 
 ### 3.2 Backend (`apps/api`)
 
@@ -57,100 +68,158 @@ FastAPI + SQLAlchemy 2.0 + Alembic + Pydantic v2, Python 3.12.
 ```
 router.py    HTTP: request parsing, auth dependency, status codes. No business logic.
 schemas.py   Pydantic request/response models (API contract).
-service.py   Business rules, orchestration, DB transaction boundaries.
+service.py   Use cases: loads data, calls pure finance functions, owns the DB transaction.
 models.py    SQLAlchemy ORM models.
 ```
 
-A separate repository layer is **not** introduced up front; services use the SQLAlchemy session directly. Add one only if a module's queries become complex enough to justify it.
+A separate repository layer is **not** introduced up front; services use the SQLAlchemy session directly.
+
+#### Pure finance core (`app/finance/`)
+
+All financial calculations live in one framework-free package of **pure functions**: inputs are plain dataclasses/`Decimal`s, outputs are values; no database, HTTP, clock or AI access.
+
+| Module | Responsibility |
+|---|---|
+| `money.py` | `Money` value type, quantisation per currency minor units, `ROUND_HALF_EVEN` |
+| `fx.py` | Conversion and cross-rate maths given explicit rates |
+| `budgets.py` | Spent/remaining/percentage/status |
+| `analytics.py` | Savings rate, period comparisons |
+| `scenarios.py` | What-if projection engine |
+| `fingerprint.py` | Description normalisation and duplicate fingerprints |
+| `forecast.py` (P1) | Recurring detection and cash-flow projection |
+
+Rules: the current date and all rates are passed in as arguments, so results are deterministic; floats are banned (ruff rule); the package may not import FastAPI, SQLAlchemy or OpenAI (enforced with ruff `banned-api`). Each function has table-driven unit tests with hand-calculated expected values.
 
 **Modules**
 
 | Module | Responsibility | Phase |
 |---|---|---|
-| `core` | Settings, DB session, security (hashing, JWT), errors, logging, money/FX utilities | MVP |
-| `auth` / `users` | Registration, login, refresh, profile, base currency | MVP |
+| `core` | Settings, DB session, security (hashing, JWT), access scope, errors, logging | MVP |
+| `auth` / `users` | Registration, login, refresh, profile | MVP |
 | `accounts` | Financial accounts and balances | MVP |
 | `categories` | System + user categories | MVP |
 | `transactions` | Ledger CRUD, transfers, filtering | MVP |
-| `fx` | Exchange rates, conversion | MVP |
+| `fx` | Exchange-rate storage, lookup and conversion; provider interface | MVP |
 | `budgets` | Monthly budgets and progress | MVP |
 | `analytics` | Dashboard aggregates | MVP |
-| `documents` | File upload/storage abstraction | MVP |
-| `receipts` | AI receipt extraction + confirmation | MVP |
-| `imports` | Statement parsing, staging, commit | P1 |
+| `scenarios` | Basic what-if simulator (stateless) | MVP |
+| `documents` | File upload/storage abstraction | MVP (with receipts) |
+| `receipts` | AI receipt extraction + confirmation | MVP stretch |
+| `ai` | Thin OpenAI client wrapper, versioned prompts, usage accounting | MVP stretch |
+| `imports` | Generic CSV import, bank adapters, staging, commit | P1 |
 | `reconciliation` | Duplicate detection, balance reconciliation | P1 |
-| `forecasting` | Recurring detection, cash-flow projection | P1 |
-| `scenarios` | What-if simulation on top of forecasting | P2 |
+| `forecasting` | Recurring detection, daily cash-flow projection | P1 |
 | `assistant` | Conversational AI with tool calling | P2 |
-| `ai` | Thin OpenAI client wrapper, prompt templates, usage accounting | MVP |
+| `demo` | Synthetic data generator (CLI, dev/demo only) | MVP |
 
-**Module dependency rule:** modules call each other only through `service.py` functions; routers never import another module's models. `assistant` depends on `analytics`, `budgets`, `forecasting`, `scenarios` — never the reverse.
+**Dependency rule:** modules call each other only through `service.py`; routers never import another module's models; `assistant` depends on other services, never the reverse.
 
 ### 3.3 Database
 
-PostgreSQL 16. All money is `NUMERIC`, all timestamps `timestamptz`, UUID primary keys. Schema changes only via Alembic migrations. Details in [DATABASE_DESIGN.md](DATABASE_DESIGN.md).
+PostgreSQL 16. Money is `NUMERIC`, timestamps `timestamptz`, UUID primary keys, schema changes only via Alembic. Details in [DATABASE_DESIGN.md](DATABASE_DESIGN.md).
 
-Integration tests run against a real PostgreSQL (Docker), not SQLite, because NUMERIC semantics, constraints and `NULLS NOT DISTINCT` matter.
+Integration tests run against a real PostgreSQL (Docker), not SQLite, because NUMERIC semantics and constraints matter.
 
 ### 3.4 File storage
 
-A `StorageBackend` interface with `LocalStorage` (Docker volume) for development/MVP and `S3Storage` (any S3-compatible service) for production. Files are stored under random keys, never under user-supplied names, and are served only through authenticated API endpoints.
+A `StorageBackend` interface with `LocalStorage` (Docker volume) for development/MVP and `S3Storage` (any S3-compatible service) for deployment. Files are stored under random keys and served only through authenticated API endpoints.
 
 ## 4. Key design decisions
 
 ### 4.1 Money and currency
 
-- Python `decimal.Decimal` end-to-end; JSON carries amounts as strings (`"1250.50"`).
-- DB: `NUMERIC(19,4)` for amounts, `NUMERIC(20,10)` for rates.
-- Each transaction stores: original `amount` + `currency`, `fx_rate` to the base currency, `base_amount`, `base_currency`. Reports sum `base_amount`, so historical reports do not change when rates change.
-- Conversion rounding: `ROUND_HALF_EVEN` to the currency's minor units (2 for AED/INR/USD), centralised in `core/money.py`.
-- Amounts are always positive; direction comes from `type` (`income`, `expense`, `transfer`) and transfer leg.
-- Account balances are **computed** (opening balance + transactions), not stored, to avoid drift. Cached/materialised later only if profiling demands it.
+- Supported currencies: **AED, INR, USD**. **AED is the default reporting (base) currency**, chosen at registration.
+- MVP simplification: the reporting currency cannot be changed once the user has transactions (changing it requires re-deriving reports; deferred).
+- Python `Decimal` end-to-end; JSON carries amounts as strings (`"1250.50"`); DB uses `NUMERIC(19,4)` for amounts and `NUMERIC(20,10)` for rates.
+- Rounding: `ROUND_HALF_EVEN` to the currency's minor units (2 for AED/INR/USD), only in `finance/money.py`.
+- Amounts are always positive; direction comes from `type` (`income`, `expense`, `transfer`) and the transfer leg.
+- **Internal transfers are never income or expense.** They are stored as two linked `transfer` legs and excluded from analytics, budgets, scenario baselines and forecasts. Credit-card repayments from a bank account are transfers. Transfer fees are recorded as a separate expense.
+- Account balances are **computed** (opening balance + transactions), not stored.
 
-### 4.2 Authentication
+### 4.2 Exchange-rate service
 
-- Email + password, Argon2id hashing.
-- Short-lived access JWT (15 min) sent as `Authorization: Bearer`, kept in memory by the SPA.
-- Long-lived refresh token (14 days) in an `HttpOnly; Secure; SameSite=Strict` cookie scoped to `/api/v1/auth`, rotated on every use and stored hashed server-side (reuse detection revokes the token family).
-- Authorization is per-user ownership; every query is scoped by `user_id` from the token.
+```python
+class ExchangeRateProvider(Protocol):
+    name: str
+    def fetch_rates(self, on: date, base: str, quotes: Sequence[str]) -> list[RateQuote]: ...
 
-### 4.3 AI integration
+class IllustrativeSeedProvider:   # MVP: reads a versioned seed file, marks rates as illustrative
+class <Live>Provider:             # later: any HTTP rate API, selected by configuration
+```
+
+- Providers only **write** rates into the `fx_rates` table (history). Conversions always **read** from `fx_rates`, never call a provider directly, so every conversion is reproducible.
+- MVP rates are synthetic and **labelled illustrative** in the database (`source = 'illustrative'`), the API (`is_illustrative: true`) and the UI (badge).
+- Lookup: the latest rate on or before the transaction date; direct pair → inverse → cross via USD, with the derived rate quantised to 10 decimal places.
+- **Each converted transaction stores the rate used**: `fx_rate`, `fx_rate_id` (the stored rate row; component rates in `fx_rate_detail` for cross rates), `fx_rate_date`, `fx_rate_source`, `base_amount`, `base_currency`. Historical reports never change when new rates arrive.
+- Users may override the rate on a transaction (e.g. the actual exchange-house rate); stored with `fx_rate_source = 'manual'`.
+
+### 4.3 Authentication and authorisation
+
+- Email + password, Argon2id hashing, access JWT (15 min) + rotating refresh token (14 days, `HttpOnly; Secure; SameSite=Strict` cookie, stored hashed, reuse detection). Details in [SECURITY.md §2](SECURITY.md#2-authentication-and-session-management).
+- The SPA and API are served from the **same site** (same origin behind a reverse proxy, or sibling subdomains) so the strict refresh cookie works; in development Vite proxies `/api` to the backend.
+- **Strict user-level isolation via one access-scope component.** Every request builds a `Principal(user_id)`; services obtain data only through `scope.owned(Model)` / `scope.get_owned_or_404(Model, id)`, which apply the ownership filter. No service writes its own `WHERE user_id = …`.
+
+### 4.4 Household-ready ownership (not implemented in MVP)
+
+Every user-owned row has `user_id` (owner). Shared households are a future release; the model stays extensible:
+
+- Because all access goes through the access scope (§4.3), adding households changes **one component**: the scope's filter becomes `user_id = :me OR household_id IN (:my_households)`.
+- Households will be **additive**: new `households` and `household_members` tables plus a nullable `household_id` on shareable tables (accounts, categories, budgets). Personal data keeps working unchanged; no backfill is required.
+- Until then, no household tables, columns or endpoints exist.
+
+### 4.5 AI integration
 
 All OpenAI calls go through the backend `ai` module; the API key never reaches the browser.
 
 | Feature | Technique | Guardrails |
 |---|---|---|
-| Receipt scanning | Vision input + **structured outputs** into a Pydantic `ReceiptExtraction` schema | Schema-validated; per-field confidence; user confirms before saving |
-| Statement column mapping / categorisation (P1) | Structured outputs on a **sample of rows** | Only descriptions/amounts sent, account numbers/IBANs redacted |
-| Assistant (P2) | **Tool calling** to deterministic functions: `get_spending_summary`, `get_budget_status`, `list_transactions`, `forecast_cash_flow`, `simulate_scenario`, `convert_currency` | Tools are read-only and auto-scoped to the current user; model never does arithmetic; responses cite tool results |
+| Receipt scanning (MVP stretch) | Vision input + **structured outputs** into a Pydantic `ReceiptExtraction` schema | Fields are nullable: unreadable values come back empty, never guessed; arithmetic consistency (line items + VAT vs total) checked in code and flagged; user reviews and confirms before saving |
+| Statement column mapping / categorisation (P1) | Structured outputs on a **sample of rows** | Only suggests mappings and categories, never amounts or dates; account numbers/IBANs redacted |
+| Assistant (P2) | **Tool calling** to deterministic finance services (`get_spending_summary`, `get_budget_status`, `simulate_scenario`, …) | Tools are read-only and scoped to the current user; numbers in answers must come from tool results; responses cite the data used |
 
-- Model names, timeouts and token limits are configuration (`OPENAI_MODEL_*`), not code.
-- Prompts are versioned files in the `ai` module; the prompt version is stored with each extraction for traceability.
-- Token usage is recorded per user for cost control and rate limiting.
-- Tests use a fake OpenAI client with recorded fixtures; no network calls in CI.
+**AI must not invent values or do calculations:** amounts, dates and totals stored in the ledger come from the user, a parsed file, or a user-confirmed extraction; every total, budget figure, projection and conversion is computed by `app/finance`. Model names, timeouts and token limits are configuration. Prompts are versioned and the version is stored with each extraction. Automated tests use a fake AI client (`AI_PROVIDER=fake`); there are no network calls in CI or e2e tests.
 
-### 4.4 Background work
+### 4.6 What-if scenario simulator (MVP)
 
-MVP: receipt extraction runs via FastAPI `BackgroundTasks`; the client polls the receipt status. Known limitation: a process restart can leave a job `processing`; a `retry` endpoint covers this.
+Stateless and monthly — deliberately simpler than the P1 daily cash-flow forecast:
 
-Adopt a real queue (e.g. `arq` + Redis) when **any** of: statement imports exceed request time limits, scheduled jobs are needed (FX rates, forecast refresh), or more than one API replica runs.
+1. **Baseline** (computed from data, user-editable in the UI): average monthly income and expenses over the last 3 complete months, excluding transfers; starting savings = sum of current account balances in AED.
+2. **Adjustments**: income change (amount or %), expense change (amount or %, optionally per category), recurring commitment (monthly amount, start month, duration), one-off income/expense in a given month.
+3. **Projection** for 1–36 months: monthly income, expenses, net savings and cumulative savings for baseline and scenario, plus the difference and the first month cumulative savings go negative.
+4. Implemented as a pure function `simulate(baseline, adjustments, months)` in `finance/scenarios.py`; monthly values quantised to 2 decimals before accumulation so displayed series always add up. Percentages apply to the baseline (no compounding).
 
-### 4.5 Forecasting and scenarios
+Saving named scenarios, currency shocks and daily granularity come in P1 (roadmap Phase 8).
 
-Deterministic and explainable first — no ML model:
+### 4.7 Bank statement import (P1)
 
-1. Detect recurring series (same merchant/category, similar amount ±10%, regular cadence: weekly, monthly, quarterly, yearly).
-2. Project recurring items forward; add variable spending as the trailing 3-month average per category.
-3. Confidence band from historical variance.
-4. Scenarios are parameter overlays (`+salary`, `+recurring expense`, `one-off`, `fx shock`) applied to the baseline projection.
+```python
+class StatementAdapter(Protocol):
+    key: str                                   # "generic_csv", "emirates_nbd_csv", ...
+    def detect(self, sample: bytes) -> float: ...   # confidence 0–1
+    def parse(self, data: bytes, mapping: ColumnMapping | None) -> Iterator[ParsedRow]: ...
+```
 
-### 4.6 Duplicate detection
+- First implementation: **`GenericCsvAdapter`** with user-defined column mapping (date, description, amount or debit/credit columns, date format, decimal/grouping style).
+- Bank-specific adapters for the initial target banks are added later as small classes registered in an adapter registry: **Emirates NBD, ADCB** (AED) and **HDFC, SBI** (INR — e.g. `DD/MM/YY` dates, separate debit/credit columns, Indian digit grouping `1,00,000.00`).
+- Parsed rows go to a staging table, are fingerprinted for duplicates, and are committed atomically after user review.
+
+### 4.8 Background work
+
+MVP: receipt extraction runs via FastAPI `BackgroundTasks`; the client polls status; a `retry` endpoint covers jobs interrupted by a restart. Adopt a queue (e.g. `arq` + Redis) only when the triggers in §10 occur.
+
+### 4.9 Duplicate detection (P1)
 
 - **Fingerprint** = SHA-256 of `(account_id, date, amount, currency, normalised description)` → exact duplicates.
-- **Fuzzy candidates** = same account and amount, date within ±3 days, description similarity (PostgreSQL `pg_trgm`) → scored suggestions.
-- Only users resolve candidates; the system never deletes automatically.
+- **Fuzzy candidates** = same account and amount, date within ±3 days, description similarity (`pg_trgm`) → scored suggestions.
+- Only users resolve candidates; nothing is deleted or merged automatically.
 
-## 5. Proposed monorepo structure
+## 5. Synthetic data
+
+- A `demo` CLI (`python -m app.demo seed --seed 42`) generates a deterministic synthetic user: AED salary, quarterly rent cheques, DEWA/telecom bills, groceries, Salik, school fees, and AED → INR remittances into an INR account, plus a USD savings account.
+- Test fixtures, receipts (generated images) and sample CSV statements are synthetic. **No real personal financial data is committed or used in demos.**
+- The demo command refuses to run when `ENVIRONMENT=production`.
+
+## 6. Proposed monorepo structure
 
 ```
 spendiq-ai/
@@ -158,29 +227,30 @@ spendiq-ai/
 │   ├── api/                         # FastAPI backend
 │   │   ├── app/
 │   │   │   ├── main.py              # App factory, router registration
-│   │   │   ├── core/                # config, db, security, errors, logging, money
+│   │   │   ├── core/                # config, db, security, access scope, errors, logging
+│   │   │   ├── finance/             # pure, deterministic financial calculations
 │   │   │   ├── modules/
 │   │   │   │   ├── auth/            # router.py, schemas.py, service.py, models.py
 │   │   │   │   ├── accounts/
 │   │   │   │   ├── categories/
 │   │   │   │   ├── transactions/
-│   │   │   │   ├── fx/
+│   │   │   │   ├── fx/              # service + providers/ (illustrative seed, later live)
 │   │   │   │   ├── budgets/
 │   │   │   │   ├── analytics/
+│   │   │   │   ├── scenarios/
 │   │   │   │   ├── documents/
 │   │   │   │   ├── receipts/
-│   │   │   │   └── ai/              # OpenAI client wrapper, prompts/
-│   │   │   └── seed/                # default categories, currencies, dev FX rates
-│   │   ├── alembic/                 # migrations
-│   │   ├── tests/
-│   │   │   ├── unit/
-│   │   │   └── integration/
+│   │   │   │   └── ai/              # OpenAI client wrapper, fake client, prompts/
+│   │   │   ├── seed/                # currencies, default categories, illustrative FX rates
+│   │   │   └── demo/                # synthetic data generator (dev/demo only)
+│   │   ├── alembic/
+│   │   ├── tests/{unit,integration}/
 │   │   ├── pyproject.toml
 │   │   └── Dockerfile
 │   └── web/                         # React frontend
 │       ├── src/
-│       │   ├── app/                 # routes, providers, layout
-│       │   ├── features/            # auth, dashboard, transactions, budgets, receipts...
+│       │   ├── app/                 # routes, providers, layout, theme
+│       │   ├── features/            # auth, dashboard, accounts, transactions, budgets, scenarios, receipts
 │       │   ├── components/ui/       # shadcn/ui components
 │       │   ├── lib/                 # api client (generated types), money formatting
 │       │   └── test/
@@ -194,44 +264,42 @@ spendiq-ai/
 └── README.md
 ```
 
-Rationale:
+- `apps/*` keeps each app independently buildable with its own toolchain; no cross-language monorepo tool.
+- `e2e/` is at the root because it tests the integrated system.
+- No shared `packages/` yet; the shared contract is the OpenAPI schema.
+- `imports/`, `reconciliation/`, `forecasting/` and `assistant/` modules are added in their phases.
 
-- `apps/*` keeps each app independently buildable with its own toolchain (uv/pip for Python, npm/pnpm for Node); no cross-language monorepo tool is needed.
-- `e2e/` lives at the root because it tests the integrated system, not one app.
-- No `packages/` shared library yet — the only shared contract is the OpenAPI schema, from which TypeScript types are generated.
-
-## 6. Environments and delivery
+## 7. Environments and delivery
 
 | Environment | How |
 |---|---|
-| Local | `docker compose up` → PostgreSQL, API (hot reload), web (Vite dev server). `.env` from `.env.example`. |
-| CI (GitHub Actions) | Jobs: **backend** (ruff, mypy, pytest with Postgres service container), **frontend** (eslint, `tsc --noEmit`, vitest, build), **e2e** (compose stack + Playwright, on PRs to `main`). Dependency audit (`pip-audit`, `npm audit`) and Dependabot. |
-| Production | Container images built in CI. Hosting target is an open decision (see PRD §8); any platform that runs two containers + managed PostgreSQL fits. |
+| Local | `docker compose up` → PostgreSQL, API (hot reload), web (Vite dev server with `/api` proxy). `.env` from `.env.example`. |
+| CI (GitHub Actions) | **backend** (ruff, mypy, pytest with Postgres service), **frontend** (eslint, `tsc --noEmit`, vitest, build), **e2e** (Compose stack + Playwright with fake AI). `pip-audit`, `npm audit`, Dependabot. |
+| Deployment | Cloud-agnostic: two OCI images (API; web served by a static server/reverse proxy) + managed PostgreSQL + S3-compatible storage, configured only via environment variables (12-factor). Runs on any container platform. Hosting region and data residency are decided before production. |
 
-## 7. Testing strategy
+## 8. Testing strategy
 
 | Level | Tool | Focus |
 |---|---|---|
-| Unit | Pytest | Money rounding/conversion, fingerprinting, budget status, forecasting maths |
-| Integration | Pytest + real PostgreSQL + `httpx` test client | API endpoints, auth, **cross-user isolation**, constraints, migrations |
-| Frontend unit/component | Vitest + React Testing Library | Forms, money formatting, components |
-| End-to-end | Playwright | Register → add account → add transaction → budget → dashboard; receipt upload with mocked AI |
+| Unit | Pytest | `app/finance` (money, FX, budgets, scenarios, fingerprints) with hand-calculated cases; transfer exclusion; rounding edge cases |
+| Integration | Pytest + real PostgreSQL + `httpx` | Endpoints, auth, **cross-user isolation for every endpoint**, constraints, migrations up/down |
+| Frontend | Vitest + React Testing Library | Forms and Zod schemas, money formatting, components |
+| End-to-end | Playwright | Register → accounts → transactions/transfer → budget → dashboard → scenario; receipt upload with fake AI; mobile viewport |
 
-AI calls are mocked in all automated tests. A separate, manually-run evaluation script measures receipt extraction accuracy against a labelled sample set.
-
-## 8. Observability
+## 9. Observability
 
 - Structured JSON logs with request ID and user ID (UUID only).
 - `/health` (liveness) and `/health/ready` (DB check).
-- Error tracking (e.g. Sentry) optional after MVP, with PII scrubbing.
+- Error tracking (e.g. Sentry) after MVP, with PII scrubbing.
 
-## 9. Evolution triggers
+## 10. Evolution triggers
 
 | Add | When |
 |---|---|
+| Live FX provider + scheduled job | After MVP, once a provider and licence are chosen |
 | Redis + worker queue | Long-running imports, scheduled jobs, or multiple API replicas |
 | S3-compatible storage | First non-local deployment |
-| Read-optimised aggregates / materialised views | Dashboard queries exceed performance targets |
+| Households (tables + `household_id`) | Shared household release (§4.4) |
+| Read-optimised aggregates | Dashboard queries exceed performance targets |
 | Separate AI/import service | AI workload needs independent scaling or isolation |
-| pgvector / embeddings | Assistant needs semantic search over transaction history beyond SQL filters |
-| Multi-tenant "workspace" entity | Households/shared budgets confirmed as a requirement |
+| pgvector / embeddings | Assistant needs semantic search beyond SQL filters |

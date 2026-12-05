@@ -2,23 +2,23 @@
 
 **AI-powered personal financial intelligence for UAE residents and expatriates.**
 
-SpendIQ goes beyond expense tracking: it manages income and expenses across AED, INR and USD, tracks monthly budgets, scans receipts with AI, imports bank statements without creating duplicates, forecasts cash flow, simulates "what-if" scenarios and answers questions about your finances in plain language.
+SpendIQ goes beyond expense tracking: it manages income and expenses across AED, INR and USD accounts (reported in AED by default), tracks monthly budgets, scans receipts with AI, imports bank statements without creating duplicates, forecasts cash flow, simulates "what-if" scenarios and answers questions about your finances in plain language.
 
-> **Status:** Architecture and planning. No application code yet — see the [implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md).
+> **Status:** Architecture and planning, awaiting approval. No application code yet — see the [implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md).
 
 ## Features
 
 | Feature | Release |
 |---|---|
 | Income and expense management | MVP |
-| Multi-currency (AED, INR, USD) with exchange-rate snapshots | MVP |
+| Multi-currency (AED, INR, USD) with stored per-transaction exchange rates (illustrative rates in the MVP) | MVP |
 | Monthly budgets | MVP |
 | Financial dashboard and analytics | MVP |
+| Basic what-if scenario simulator | MVP |
 | AI receipt scanning | MVP (stretch) |
-| Bank statement import | P1 |
+| Bank statement import (generic CSV, then Emirates NBD, ADCB, HDFC, SBI adapters) | P1 |
 | Transaction reconciliation and duplicate detection | P1 |
 | Predictive cash flow | P1 |
-| What-if scenario simulation | P2 |
 | Conversational AI financial assistant | P2 |
 
 ## Tech stack
@@ -34,7 +34,7 @@ SpendIQ goes beyond expense tracking: it manages income and expenses across AED,
 
 ## Architecture at a glance
 
-A **modular monolith**: one FastAPI service organised by domain modules, a React single-page app, and one PostgreSQL database. All AI calls go through the backend; AI extracts and explains, deterministic code calculates, and the user confirms every change. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+A **modular monolith**: one FastAPI service organised by domain modules, a React single-page app, and one PostgreSQL database. All AI calls go through the backend; AI extracts and explains, deterministic `Decimal`-based code calculates, and the user confirms every change. Development and demos use synthetic data only. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Planned repository layout
 

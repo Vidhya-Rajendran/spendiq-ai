@@ -21,9 +21,11 @@ SpendIQ stores personal financial data: transactions, balances, receipts and ban
 
 - Passwords hashed with **Argon2id** (`argon2-cffi`); minimum 12 characters; checked against a common-password list.
 - Access tokens: JWT, 15-minute lifetime, signed with a server secret (HS256 for a single service; switch to asymmetric keys if more services verify tokens). Claims: `sub` (user ID), `exp`, `iat`, `jti`. Kept in memory in the SPA, not in `localStorage`.
-- Refresh tokens: opaque random 256-bit values, stored as SHA-256 hashes, 14-day lifetime, `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth` cookie, rotated on each use; reuse of a rotated token revokes the whole token family.
+- Refresh tokens: opaque random 256-bit values, stored as SHA-256 hashes, 14-day lifetime, `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth` cookie, rotated on each use; reuse of a rotated token revokes the whole token family. The SPA performs refreshes single-flight (one at a time, shared across tabs) so legitimate concurrent refreshes do not trigger reuse detection.
+- The SPA and API are deployed on the same site (same origin via reverse proxy, or sibling subdomains) so the strict cookie is sent; development uses the Vite `/api` proxy.
 - CSRF: refresh/logout endpoints accept only `SameSite=Strict` cookies **and** require a custom header (`X-Requested-With`), which cross-site forms cannot send. All other endpoints use bearer tokens, so they are not CSRF-prone.
-- Login: generic error messages (no user enumeration), rate limiting per IP and per account, and a temporary lockout with exponential back-off after repeated failures.
+- Login: generic error messages, rate limiting per IP and per account, and progressive delays after repeated failures (not a hard lockout, which would let an attacker lock users out). MVP limits are in-process (single API instance); they move to a shared store when the API is scaled out.
+- Registration with an existing email reveals that the email is registered (accepted for the MVP, mitigated by rate limiting); email verification flows can remove this later.
 - Password change and account deletion require the current password and revoke other sessions.
 - P1+: optional TOTP-based MFA.
 
@@ -31,10 +33,11 @@ SpendIQ stores personal financial data: transactions, balances, receipts and ban
 
 - Single rule: **a user can only access rows where `user_id` equals their token's `sub`.**
 - `user_id` always comes from the token, never from the request body or query string.
-- Every service query filters by `user_id`; referenced IDs (account, category, budget, receipt) are verified to belong to the same user before use.
+- Enforced in **one place**: the access-scope component (`scope.owned(Model)`, `scope.get_owned_or_404(Model, id)`). Services never hand-write ownership filters; referenced IDs (account, category, budget, receipt) are resolved through the scope before use.
+- Household sharing (future) changes only the scope's filter; see [ARCHITECTURE.md §4.4](ARCHITECTURE.md#44-household-ready-ownership-not-implemented-in-mvp).
 - A resource owned by someone else returns `404`, not `403`, to avoid confirming it exists.
 - Mandatory integration tests: for each endpoint, user B cannot read, update, delete or reference user A's resources.
-- Defence in depth (P1 candidate): PostgreSQL Row-Level Security policies keyed on a per-request `app.user_id` setting.
+- Defence in depth (post-MVP, optional): PostgreSQL Row-Level Security policies keyed on a per-request `app.user_id` setting.
 
 ## 4. Input handling and file uploads
 
@@ -65,7 +68,8 @@ SpendIQ stores personal financial data: transactions, balances, receipts and ban
 | Sending unnecessary personal data to OpenAI | Data minimisation: receipts send the image only; statement features send only date/description/amount samples; account numbers, IBANs and card numbers are redacted by regex before any call; no names/emails in prompts. |
 | Provider data use | Use the OpenAI API (whose data-usage policy at the time of writing excludes API data from training by default — verify and document before launch); disclose AI processing in the privacy notice. |
 | Prompt injection (text on a receipt or statement saying "ignore instructions…") | Outputs constrained by structured-output schemas and re-validated by Pydantic; extracted values are only suggestions shown to the user; the assistant's tools are read-only and server-scoped to the current user, so a manipulated model cannot read other users' data or write anything. |
-| Hallucinated numbers | All figures come from deterministic tools; the model formats and explains. Totals shown in the UI come from the API, not the model's text. |
+| Invented transaction values | Structured-output fields are nullable and the prompt requires `null` for unreadable values; code cross-checks totals; AI output is only a suggestion until the user confirms; imports never take dates/amounts from AI. |
+| Hallucinated numbers | All figures come from deterministic `app/finance` functions via tools; the model formats and explains. Assistant answers are checked so every number appears in that turn's tool results. Totals in the UI come from the API, not the model's text. |
 | Cost abuse / denial of wallet | Per-user rate limits and daily token budgets for AI endpoints; max tokens and timeouts on every call. |
 | Over-reliance | Disclaimer that the assistant provides information, not regulated financial advice. |
 
@@ -80,7 +84,8 @@ Design principles:
 - **Transparency** — privacy notice describing data processed, AI providers used (sub-processors) and retention.
 - **User rights** — self-service data export (`GET /me/export`) and account deletion (`DELETE /me`) in P1.
 - **Retention** — soft-deleted transactions purged after 30 days; deleted accounts purged within 30 days; assistant conversations purged after 90 days by default; backups expire on rotation (e.g. 30 days).
-- **Data residency** — hosting region is an open decision (PRD §8); the architecture does not depend on a specific provider.
+- **Data residency** — UAE hosting is not required for the MVP; the deployment stays cloud-agnostic, and regional hosting/data-residency requirements are evaluated before production.
+- **Synthetic data only** — development, tests, screenshots and demos use generated data; real statements or receipts are never committed or shared with the team.
 - **Logging** — logs contain IDs, not transaction descriptions, file contents, tokens, passwords or full emails.
 
 ## 9. Financial data integrity
@@ -88,8 +93,10 @@ Design principles:
 | Principle | Implementation |
 |---|---|
 | Exact arithmetic | `Decimal` in Python, `NUMERIC` in PostgreSQL, decimal strings in JSON; floats are banned for money (lint rule + code review). |
+| Deterministic calculations | All financial maths in the pure `app/finance` package (no DB, clock or AI access), unit-tested with hand-calculated values. |
+| Transfers | Internal transfers are two linked legs, excluded from income, expense, budget, scenario and forecast figures. |
 | Defined rounding | `ROUND_HALF_EVEN` to currency minor units, in one module (`core/money.py`) with exhaustive unit tests. |
-| Reproducible conversion | Each transaction stores original amount, currency, FX rate, rate source and base amount; historical reports do not change when rates are updated. |
+| Reproducible conversion | Each transaction stores original amount, currency, the rate used (value, rate row, rate date, source) and base amount; rate rows are append-only, so historical reports never change. Illustrative rates are labelled as such. |
 | Atomicity | Transfers, receipt confirmation, import commits and duplicate merges run in a single DB transaction. |
 | No lost updates | Optimistic locking with `version`; conflicting edits return `409`. |
 | No silent duplicates | Content hash for uploads; transaction fingerprints for imports; fuzzy candidates require user resolution. |
@@ -114,9 +121,11 @@ Design principles:
 
 ## 12. Security checklist for every PR
 
-- [ ] New endpoints require authentication and scope all queries by `user_id`.
+- [ ] New endpoints require authentication and access data only through the access scope.
 - [ ] Cross-user access tests added.
-- [ ] Money handled as `Decimal` / `NUMERIC`; no floats.
+- [ ] Money handled as `Decimal` / `NUMERIC`; no floats; calculations live in `app/finance` with unit tests.
+- [ ] Transfers excluded from any new income/expense figure.
+- [ ] Only synthetic data in fixtures, seeds and screenshots.
 - [ ] Multi-row financial changes are atomic and audited.
 - [ ] No secrets, tokens or personal data in code, logs or fixtures.
 - [ ] AI calls send only minimal, redacted data and validate outputs.

@@ -17,7 +17,7 @@
 | FX rates | `NUMERIC(20,10)` |
 | Currency | `char(3)` ISO 4217, FK to `currencies` |
 | Enums | PostgreSQL `text` + `CHECK` constraints (easier to migrate than native enums) |
-| Ownership | Every user-owned table has `user_id` (FK, indexed); all queries filter by it |
+| Ownership | Every user-owned table has `user_id` (FK, indexed); queries go through the access scope, which applies the filter (household-ready, see §7) |
 | Deletion | Soft delete (`deleted_at`) for financial records; hard delete on account deletion |
 | Concurrency | `version integer` on mutable financial records for optimistic locking |
 | Naming | `snake_case`, plural table names, `fk_<table>_<column>`, `ix_<table>_<columns>`, `uq_...`, `ck_...` |
@@ -71,7 +71,7 @@ Phase column: **MVP**, **P1**, **P2** (see [roadmap](IMPLEMENTATION_ROADMAP.md))
 | email | citext | `UNIQUE` |
 | password_hash | text | Argon2id |
 | full_name | varchar(120) | |
-| base_currency | char(3) | FK `currencies`, default `AED` |
+| base_currency | char(3) | Reporting currency; FK `currencies`, default `AED`; immutable once the user has transactions (MVP) |
 | timezone | varchar(64) | default `Asia/Dubai` |
 | is_active | boolean | default true |
 | created_at / updated_at | timestamptz | |
@@ -108,10 +108,11 @@ Phase column: **MVP**, **P1**, **P2** (see [roadmap](IMPLEMENTATION_ROADMAP.md))
 | quote_currency | char(3) FK | |
 | rate_date | date | |
 | rate | NUMERIC(20,10) | 1 base = `rate` quote; `CHECK (rate > 0)` |
-| source | varchar(32) | `seed`, `manual`, provider name |
+| source | text | `CHECK IN ('illustrative','provider')`; API exposes `is_illustrative = (source = 'illustrative')` |
+| provider | varchar(64) | `illustrative_seed` or the live provider's name |
 | created_at | timestamptz | |
 
-`UNIQUE (base_currency, quote_currency, rate_date)`. Lookup uses the latest rate **on or before** the transaction date. Rates are global (not per user); per-transaction overrides live on the transaction.
+`UNIQUE (base_currency, quote_currency, rate_date)`. Rows are written only by an `ExchangeRateProvider` (MVP: illustrative seed file) and never updated in place. Lookup uses the latest rate **on or before** the transaction date: direct pair, else inverse, else cross via USD (quantised to 10 decimals). Rates are global (not per user); per-transaction overrides live on the transaction.
 
 ### 3.5 `accounts` — MVP
 
@@ -157,8 +158,11 @@ No account numbers or IBANs are stored.
 | transfer_direction | text null | `'out'` / `'in'`; required iff `type = 'transfer'` |
 | amount | NUMERIC(19,4) | `CHECK (amount > 0)` |
 | currency | char(3) FK | must equal account currency |
-| fx_rate | NUMERIC(20,10) | rate from `currency` → `base_currency` at `occurred_on` |
-| fx_rate_source | text | `CHECK IN ('table','manual','same_currency')` |
+| fx_rate | NUMERIC(20,10) | rate actually used from `currency` → `base_currency` (1 for same currency) |
+| fx_rate_source | text | `CHECK IN ('same_currency','rate_table','manual')` |
+| fx_rate_id | uuid FK null | `fx_rates` row used for a direct or inverse pair; `NULL` for same-currency, manual or cross rates |
+| fx_rate_date | date null | date of the rate used (may be earlier than `occurred_on`) |
+| fx_rate_detail | jsonb null | for cross rates: the component rate IDs and values, so the derivation is reproducible |
 | base_amount | NUMERIC(19,4) | `round(amount * fx_rate, 2)` half-even |
 | base_currency | char(3) FK | user's base currency at write time |
 | occurred_on | date | |
@@ -175,15 +179,14 @@ No account numbers or IBANs are stored.
 Constraints and indexes:
 
 - `ck_transfer_consistency`: `(type = 'transfer') = (transfer_group_id IS NOT NULL AND transfer_direction IS NOT NULL)`.
+- `ck_fx_source`: `fx_rate_source = 'rate_table'` ⇔ `fx_rate_date IS NOT NULL`; `fx_rate_source = 'same_currency'` ⇒ `fx_rate = 1`.
 - `ix_transactions_user_date (user_id, occurred_on DESC) WHERE deleted_at IS NULL` — main list/dashboard query.
 - `ix_transactions_account_date (account_id, occurred_on)`.
 - `ix_transactions_user_category_date (user_id, category_id, occurred_on)` — budgets/analytics.
 - `ix_transactions_fingerprint (user_id, fingerprint)` — not unique: genuine identical transactions exist (two coffees, same day).
 - P1: `GIN (description gin_trgm_ops)` for fuzzy search and duplicate scoring.
 
-**Transfers** are two rows sharing `transfer_group_id`: an `out` leg in the source account currency and an `in` leg in the destination account currency. The effective rate is `in.amount / out.amount`. Both legs are created and deleted in one DB transaction. Transfers are excluded from income/expense analytics.
-
-**Base currency change:** reports re-derive base amounts from `amount` and `fx_rates`; stored `base_amount` is a snapshot for the original base currency.
+**Transfers** are two rows sharing `transfer_group_id`: an `out` leg in the source account currency and an `in` leg in the destination account currency. The effective rate is `in.amount / out.amount`. Both legs are created, updated and deleted in one DB transaction. **Transfers are excluded from every income, expense, budget, scenario and forecast calculation** (queries filter `type <> 'transfer'`; covered by tests).
 
 ### 3.8 `budgets` — MVP
 
@@ -199,7 +202,7 @@ Constraints and indexes:
 
 `UNIQUE NULLS NOT DISTINCT (user_id, category_id, month)`. Budgets on a parent category include its sub-categories.
 
-### 3.9 `documents` — MVP
+### 3.9 `documents` — MVP (stretch, with receipts)
 
 | Column | Type | Notes |
 |---|---|---|
@@ -213,7 +216,7 @@ Constraints and indexes:
 | sha256 | char(64) | `UNIQUE (user_id, sha256)` → duplicate upload detection |
 | created_at | timestamptz | |
 
-### 3.10 `receipts` — MVP
+### 3.10 `receipts` — MVP (stretch)
 
 | Column | Type | Notes |
 |---|---|---|
@@ -221,7 +224,7 @@ Constraints and indexes:
 | user_id | uuid FK | |
 | document_id | uuid FK | `UNIQUE` |
 | status | text | `pending`, `processing`, `extracted`, `failed`, `confirmed`, `discarded` |
-| extraction | jsonb null | validated `ReceiptExtraction` (merchant, date, total, currency, vat, trn, line items, confidence) |
+| extraction | jsonb null | validated `ReceiptExtraction` (merchant, date, total, currency, vat, trn, line items, confidence); unreadable fields are `null`, never guessed |
 | model / prompt_version | varchar(64) | traceability |
 | error | text null | |
 | transaction_id | uuid FK null | set on confirm |
@@ -236,7 +239,7 @@ Constraints and indexes:
 | document_id | uuid FK | |
 | status | text | `uploaded`, `parsed`, `committed`, `failed`, `cancelled` |
 | column_mapping | jsonb | |
-| bank_preset | varchar(64) null | |
+| adapter | varchar(64) | statement adapter key, e.g. `generic_csv`, later `emirates_nbd_csv`, `adcb_csv`, `hdfc_csv`, `sbi_csv` |
 | row_count / new_count / duplicate_count / imported_count | integer | |
 | statement_closing_balance | NUMERIC(19,4) null | for reconciliation |
 | created_at / committed_at | timestamptz | |
@@ -269,9 +272,9 @@ Constraints and indexes:
 | status | text | `open`, `merged`, `kept_both`, `dismissed` |
 | resolved_at | timestamptz null | |
 
-### 3.14 `scenarios` — P2
+### 3.14 `scenarios` — P1
 
-`id`, `user_id`, `name`, `parameters jsonb` (validated list of adjustments), `horizon_days`, `created_at`, `updated_at`. Results are computed on demand and not stored.
+The MVP simulator is **stateless** (no table). Saved scenarios in P1: `id`, `user_id`, `name`, `parameters jsonb` (validated list of adjustments), `horizon_months`, `created_at`, `updated_at`. Results are computed on demand and not stored.
 
 ### 3.15 `assistant_conversations` / `assistant_messages` — P2
 
@@ -297,7 +300,8 @@ Append-only: the application role has `INSERT`/`SELECT` but not `UPDATE`/`DELETE
 
 - `currencies`: AED, INR, USD.
 - System `categories` — expense: Rent & Housing, Utilities (DEWA/SEWA/ADDC), Groceries, Dining, Transport & Fuel, Salik & Parking, Telecom, School Fees, Healthcare, Shopping, Entertainment, Travel, Remittance, Insurance, Subscriptions, Other; income: Salary, Bonus, Freelance, Gratuity, Refund, Other income.
-- `fx_rates` (dev/MVP): USD→AED fixed at the peg (3.6725), plus manually seeded INR rates. Cross rates derived via USD/AED.
+- `fx_rates` (MVP): synthetic daily USD→AED and USD→INR rates for the demo period from a versioned seed file, all `source = 'illustrative'`. INR↔AED derived as cross rates via USD.
+- Demo data: generated by the synthetic data CLI (`python -m app.demo seed`), never real personal data; refuses to run in production.
 
 ## 5. Data integrity rules (enforced in service + DB)
 
@@ -307,9 +311,22 @@ Append-only: the application role has `INSERT`/`SELECT` but not `UPDATE`/`DELETE
 4. Multi-row operations (transfers, import commit, receipt confirm, merge duplicates) run in a single DB transaction.
 5. Updates use `WHERE id = :id AND version = :version`; a mismatch returns HTTP 409.
 6. Financial changes write an `audit_events` row in the same DB transaction.
+7. Conversions read only stored `fx_rates` rows (or a user-entered manual rate) and store the rate used; adding new rates never changes existing transactions.
+8. All calculations on stored values (balances, budget status, analytics, scenarios) are pure functions in `app/finance`, so the same data always yields the same figures.
 
 ## 6. Retention and deletion
 
 - Soft-deleted transactions are purged after 30 days.
 - Account deletion: immediate deactivation, hard delete of all user rows and stored files within 30 days (cascade from `users`).
 - Backups expire on their normal rotation (documented in [SECURITY.md](SECURITY.md)).
+
+## 7. Future: households (not in MVP)
+
+Designed so households can be added **without migrating existing data**:
+
+- New tables `households (id, name, created_by)` and `household_members (household_id, user_id, role)`.
+- Nullable `household_id` on shareable tables (`accounts`, `categories`, `budgets`); `NULL` = personal, as today.
+- `transactions.user_id` keeps meaning "created by"; visibility of transactions in a shared account follows the account.
+- The access scope's filter becomes `user_id = :me OR household_id IN (:my_households)`; services are unchanged.
+
+No household tables or columns are created until that release.
