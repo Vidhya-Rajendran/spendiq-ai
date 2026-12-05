@@ -42,7 +42,8 @@ test('every navigation destination is reachable', async ({ page, viewport }) => 
 
 test('theme can be switched to dark and persists after reload', async ({ page }) => {
   await page.goto('/settings')
-  await page.getByRole('radio', { name: 'Dark' }).click()
+  await page.locator('label').filter({ hasText: 'Dark' }).click()
+  await expect(page.getByRole('radio', { name: 'Dark' })).toBeChecked()
   await expect(page.locator('html')).toHaveClass(/dark/)
   await page.reload()
   await expect(page.locator('html')).toHaveClass(/dark/)

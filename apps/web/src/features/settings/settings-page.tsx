@@ -25,33 +25,38 @@ export function SettingsPage() {
               <CardDescription>Choose a theme, or follow your device setting.</CardDescription>
             </CardHeader>
             <CardContent>
-              <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 gap-3">
+              <fieldset className="grid grid-cols-3 gap-3">
+                <legend className="sr-only">Theme</legend>
                 {themeOptions.map((option) => {
                   const selected = theme === option.value
                   return (
-                    <button
+                    <label
                       key={option.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      onClick={() => {
-                        setTheme(option.value)
-                      }}
                       className={cn(
-                        'relative flex flex-col items-center gap-2 rounded-xl border p-4 text-sm font-medium transition-colors',
-                        'hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        'relative flex cursor-pointer flex-col items-center gap-2 rounded-xl border p-4 text-sm font-medium transition-colors',
+                        'hover:bg-accent/50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
                         selected && 'border-primary bg-accent/60 text-accent-foreground',
                       )}
                     >
+                      <input
+                        type="radio"
+                        name="theme"
+                        value={option.value}
+                        checked={selected}
+                        onChange={() => {
+                          setTheme(option.value)
+                        }}
+                        className="sr-only"
+                      />
                       <option.icon className="size-5" aria-hidden />
                       {option.label}
                       {selected && (
                         <Check className="absolute top-2 right-2 size-4 text-primary" aria-hidden />
                       )}
-                    </button>
+                    </label>
                   )
                 })}
-              </div>
+              </fieldset>
             </CardContent>
           </Card>
           <Card className="rounded-2xl shadow-xs">

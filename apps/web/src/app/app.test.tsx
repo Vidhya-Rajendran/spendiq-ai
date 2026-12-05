@@ -54,4 +54,15 @@ describe('application shell', () => {
     expect(document.documentElement).toHaveClass('dark')
     expect(localStorage.getItem('spendiq-theme')).toBe('dark')
   })
+
+  it('changes theme with arrow keys in the theme radio group', async () => {
+    const user = userEvent.setup()
+    renderApp('/settings')
+
+    await user.click(screen.getByRole('radio', { name: 'Light' }))
+    await user.keyboard('{ArrowRight}')
+
+    expect(screen.getByRole('radio', { name: 'Dark' })).toBeChecked()
+    expect(document.documentElement).toHaveClass('dark')
+  })
 })
