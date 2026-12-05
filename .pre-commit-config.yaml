@@ -1,0 +1,28 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: detect-private-key
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: api-ruff
+        name: ruff (api)
+        entry: bash -c 'cd apps/api && uv run ruff check --fix . && uv run ruff format .'
+        language: system
+        files: ^apps/api/.*\.py$
+        pass_filenames: false
+      - id: web-lint
+        name: eslint + prettier (web)
+        entry: bash -c 'cd apps/web && npx prettier --write . && npm run lint'
+        language: system
+        files: ^apps/web/
+        pass_filenames: false
