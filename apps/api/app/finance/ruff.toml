@@ -1,0 +1,7 @@
+extend = "../../pyproject.toml"
+
+[lint.flake8-tidy-imports.banned-api]
+"fastapi".msg = "app.finance must stay framework-free (no FastAPI)."
+"starlette".msg = "app.finance must stay framework-free (no Starlette)."
+"sqlalchemy".msg = "app.finance must not access the database (no SQLAlchemy)."
+"openai".msg = "app.finance must not call AI services (no OpenAI)."
